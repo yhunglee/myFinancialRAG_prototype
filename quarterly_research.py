@@ -1,0 +1,171 @@
+"""有明確研究意圖時，從本機季報建立可追溯的時間序列。"""
+import asyncio
+import re
+from collections import defaultdict
+from decimal import Decimal, localcontext
+
+from entity_normalizer import StockEntityNormalizer
+from financial_analyst import select_sources, section_claim
+from financial_facts import extract_fact
+
+
+MODES = {
+    "trend": r"趨勢|轉折|跨季|trend|(?:最近|過去|近)\s*[一二三四五六七八九十兩\d]+\s*季.*(?:走勢|分析)",
+}
+METRICS = {"revenue": "營收", "gross_margin": "毛利率"}
+NORMALIZER = StockEntityNormalizer()
+
+
+def route(state):
+    if state.get("reuse_evidence"):
+        return "calculator"
+    return "quarterly_research" if modes(state["question"]) else "intent_router"
+
+
+def modes(question):
+    return [key for key, pattern in MODES.items() if re.search(pattern, question, re.I)]
+
+
+def shift(period, offset):
+    year, quarter = divmod(int(period[:4]) * 4 + int(period[-1]) - 1 + offset, 4)
+    return f"{year}Q{quarter + 1}"
+
+
+def window(question, latest, default=4):
+    text = question.upper().translate(str.maketrans("一二三四五六七八九兩", "1234567892"))
+    text = re.sub(r"(20\d\d)\s*年?\s*(?:第|Q)\s*(\d)季?", r"\1Q\2", text)
+    text = re.sub(r"(20\d\d)(Q[1-4])\s*[-~至到～]\s*Q([1-4])", r"\1\2-\1Q\3", text)
+    if re.search(r"Q(?:[05-9]|\d{2})|十季|(?<!\d)20\d\d年(?!Q)", text):
+        return []
+    anchors = sorted(set(re.findall(r"20\d\dQ[1-4]", text)))
+    count = re.search(r"(?:最近|過去|近|LAST|PAST)\s*(\d+)\s*(?:季|QUARTERS?)", text)
+    end = anchors[-1] if anchors else latest
+    if not end or (not anchors and re.search(r"(?<!\d)20\d\d(?!\d)|Q[1-4]", text)):
+        return []
+    size = int(count[1]) if count else default
+    if len(anchors) > 1:
+        size = (int(end[:4]) - int(anchors[0][:4])) * 4 + int(end[-1]) - int(anchors[0][-1]) + 1
+    return [shift(end, 1 - size + i) for i in range(size)] if 1 <= size <= 12 else []
+
+
+def read_book(collection, ticker):
+    # 先以公司精確過濾，再分季檢查 chunk 唯一性。不可用本機日期推測最新財報。
+    rows = collection.get(where={"ticker": ticker.split('.')[0]}, include=["documents", "metadatas"])
+    grouped = defaultdict(lambda: {"documents": [], "metadatas": []})
+    for text, meta in zip(rows["documents"], rows["metadatas"], strict=True):
+        if not meta:
+            continue
+        period = f'{meta.get("year")}{meta.get("quarter")}'
+        if re.fullmatch(r"20\d\dQ[1-4]", period):
+            grouped[period]["documents"].append(text)
+            grouped[period]["metadatas"].append(meta)
+    return {p: select_sources(rows, ticker, p) for p, rows in grouped.items()}
+
+
+def facts_for(ticker, period, sources, keys):
+    item = dict(company=ticker, period=period, retrieved_contexts=[s[0] for s in sources],
+                metadata=[s[1] for s in sources])
+    result = {}
+    for key in keys:
+        fact = extract_fact(dict(item, topic=key), ticker)
+        if fact and fact["metric"] == key:
+            result[key] = fact
+    return result
+
+
+def cite(fact):
+    src = fact["source"]
+    return f'〔{fact["ticker"]} {src["document_period"]}，chunk {src["chunk_index"]}〕'
+
+
+def amount(fact):
+    return Decimal(fact["value"]) * (1000 if fact["unit"] == "billion" else 1)
+
+
+def change(now, prior):
+    if not now or not prior or any(now[k] != prior[k] for k in ("ticker", "metric", "currency")):
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 50
+        if now["unit"] == prior["unit"] == "%":
+            return amount(now) - amount(prior)
+        if (not now["currency"] or not {now["unit"], prior["unit"]} <= {"million", "billion"}
+                or amount(prior) <= 0):
+            return None
+        return (amount(now) - amount(prior)) * 100 / amount(prior)
+
+
+def display(fact):
+    return f'{fact["currency"] or ""} {fact["value"]} {fact["unit"]}'.strip() + cite(fact)
+
+
+def trend(ticker, periods, facts, sources, question):
+    lines, missing = [f"### {ticker}｜季度趨勢（季增及年增）"], []
+    keys = [k for k, pat in [("revenue", "營收|收入|revenue|sales"), ("gross_margin", "毛利率|gross margin")]
+            if re.search(pat, question, re.I)] or list(METRICS)
+    for key in keys:
+        lines.append("**" + METRICS[key] + "**")
+        last = None
+        for period in periods:
+            current = facts[period].get(key)
+            label = period + " " + METRICS[key]
+            if not current:
+                missing.append(label)
+                last = None
+                continue
+            parts = [period + "：" + display(current)]
+            for offset, title in ((-1, "QoQ"), (-4, "YoY")):
+                base = shift(period, offset)
+                prior = facts.get(base, {}).get(key)
+                delta = change(current, prior)
+                if delta is None:
+                    missing.append(f"{label} {title}（{base} 缺值或不可比）")
+                else:
+                    unit = " 個百分點" if current["unit"] == "%" else "%"
+                    parts.append(f"{title} {delta:+.2f}{unit}（基期 {base}）" + cite(prior))
+                if offset == -1:
+                    if last is not None and delta is not None and last * delta < 0:
+                        parts.append("由升轉降" if delta < 0 else "由降轉升")
+                    last = delta
+            lines.append("；".join(parts))
+            if re.search("動能|原因|驅動|driver", question, re.I):
+                section = "revenue_drivers" if key == "revenue" else "margin_drivers"
+                claim = section_claim(section, ticker, period, sources.get(period, []))
+                if claim:
+                    q = claim["quotes"][0]
+                    lines.append(f'> {q["original_text"]}〔{ticker} {period}，chunk {q["chunk_index"]}〕')
+                else:
+                    missing.append(label + "動因")
+    return lines, missing
+
+
+def finish(lines, missing):
+    if missing:
+        lines.append("**證據不足或不可比**：" + "、".join(dict.fromkeys(missing)))
+    return dict(final_answer="\n\n".join(lines), missing_information=missing, sufficient=not missing,
+                failure_type="missing_evidence" if missing else "none")
+
+
+def analyze(ticker, periods, sources, question, plan):
+    # 只用截至分析終點已發布的季報，缺文件可取後續季報明列的比較期欄位。
+    needed = {shift(p, n) for p in periods for n in (0, -1, -4)}
+    facts = {}
+    for period in sorted(needed):
+        contexts = sources.get(period) or [s for p in sorted(sources) if period < p <= periods[-1] for s in sources[p]]
+        facts[period] = facts_for(ticker, period, contexts, METRICS)
+    return trend(ticker, periods, facts, sources, question)
+
+
+async def research(state, collection):
+    question = state["question"]
+    entities = NORMALIZER.extract_entities_from_text(question) or NORMALIZER.extract_entities_from_text(state.get("standalone_question", ""))
+    tickers = [e["canonical_ticker"] for e in entities]
+    if len(tickers) != 1:
+        return finish([], ["需指定單一可識別公司"])
+    ticker = tickers[0]
+    sources = await asyncio.to_thread(read_book, collection, ticker)
+    periods = window(question, max(sources, default=None))
+    if not periods:
+        return finish([], ["無季報或期間不明；請用 YYYYQn，最多連續十二季"])
+    lines, missing = await asyncio.to_thread(analyze, ticker, periods, sources, question, modes(question))
+    return finish([f"資料期間：{periods[0]} 至 {periods[-1]}（依本機財報，非即時資料）", *lines], missing)

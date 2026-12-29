@@ -78,6 +78,8 @@ start_chainlit.bat
 
 ## Financial analyst
 
+Phase 6: `TSMC 2025Q4 last 4 quarters revenue trend` uses local filings, exact prior quarters and YoY baselines. Missing periods are not interpolated.
+
 Ask `Analyze TSMC 2025Q4 performance, growth drivers and risks.` The rule-based router distinguishes quantitative, qualitative and hybrid questions. For one company and quarter, the analyst scans matching Chroma chunks once and dispatches parallel LangGraph sections. Numeric claims reuse the financial fact parser; qualitative sections use explicit statements, with limited template-based interpretation. Missing sections are marked separately. When both driver quotes are verified, the local model drafts a Chinese contrast. Python checks known factors against each clause’s source, then the same model reviews the draft in a fresh request. Only approved text appears with both citations. Unsupported phrasing, timeout or rejection leaves the original report intact. This limited vocabulary and same-model review cannot guarantee correctness.
 
 ## Current Scope
@@ -602,6 +604,8 @@ start_chainlit.bat
 ```
 
 ## 金融分析師
+
+Phase 6：`台積電最近四季營收與毛利率趨勢及動能`，或 `台積電 2024Q4 至 2025Q4 營收趨勢`。依本機最新季報或指定終點回溯，最長 12 季。營收算增幅，毛利率算百分點，僅相鄰季辨識反轉。
 
 在 Chainlit 輸入 `分析台積電 2025Q4 的營運表現、成長原因及風險`，或 `台積電 2025Q4 毛利率改善的原因是什麼？`。不需重建向量庫。
 

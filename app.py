@@ -101,6 +101,7 @@ STEP_NAMES = {
   "verify_claims": "逐項核對引文與數字",
   "draft_insight": "對照營收與毛利率動因",
   "review_insight": "覆核模型解讀",
+  "quarterly_research": "核對跨季研究資料",
   "analyst_report": "彙整分析報告",
   "contextualize_question": "Resolving Conversation Context",
   "intent_router": "Understanding Question",
@@ -137,7 +138,7 @@ def format_step_output(
     return "已產生待審解讀" if update["analysis_draft"] else "未取得合格解讀"
   if node_name == "review_insight":
     return "解讀通過覆核" if update["analysis_insight"] else "僅保留原報告"
-  if node_name == "analyst_report":
+  if node_name in ("quarterly_research", "analyst_report"):
     return update["final_answer"]
 
   if node_name == "research_task_worker":

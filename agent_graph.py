@@ -4,6 +4,8 @@ from langgraph.graph import StateGraph, START, END
 
 from agent_state import FinancialResearchState
 from research_router import research_type_router
+from quarterly_research import research, route
+import analyst_nodes
 from agent_node import (
   contextualize_question,
   intent_router,
@@ -128,12 +130,17 @@ def build_agent_graph():
   graph.add_node("failure_report_writer", failure_report_writer)
 
   # 定義執行流程
+  async def quarterly_research(state):
+    return await research(state, analyst_nodes.rag_service.collection)
+
+  graph.add_node("quarterly_research", quarterly_research)
+  graph.add_edge("quarterly_research", END)
   graph.add_edge(START, "contextualize_question")
   # 已有完整的兩筆驗證資料時，簡短的計算追問不需要重新檢索。
   graph.add_conditional_edges(
     "contextualize_question",
-    lambda state: "calculator" if state.get("reuse_evidence") else "intent_router",
-    ["calculator", "intent_router"],
+    route,
+    ["calculator", "intent_router", "quarterly_research"],
   )
   graph.add_node("research_type_router", research_type_router)
   graph.add_edge("intent_router", "research_type_router")
