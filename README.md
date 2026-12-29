@@ -78,6 +78,8 @@ start_chainlit.bat
 
 ## Financial analyst
 
+Phase 11: `TSMC autonomous research 2025Q4` plans local studies, inspects the latest requested filing, follows gaps back to available comparative periods, checks conflicts and tests the opposing case. Rule-based, bounded by the local filing inventory; not a web crawler.
+
 Phase 10: P/E, P/B and FCFE DCF. **Hypothetical inputs only**, not market quotes: `TSMC 2025Q4 valuation price=TWD120 shares=100000000 ttm_eps=TWD10 bvps=TWD20 fcfe=TWD1billion growth=4% discount=9% terminal=2% years=5 bear=1% bull=7% step=1%`. Supply annual equity cash flow, or explicitly opt into `fcfe=ttm_fcf` as a proxy.
 
 Phase 9: `TSMC guidance vs actual 2025Q4` checks dated guidance against same-basis actuals and quotes management and risk disclosures. Earnings calls require indexed text with identifiable speakers; there is no live transcript feed.
@@ -612,6 +614,8 @@ start_chainlit.bat
 ```
 
 ## 金融分析師
+
+Phase 11：`自主研究台積電 2025Q4`。依公司數及問題規劃研究項目，先查本期，再依缺口及比較欄追加查核已收錄的基期，各季最多讀一次。衝突值排除，列正反證據及可推翻論點的條件。採有限規則，不會上網或無限重試。
 
 Phase 10：本益比、股價淨值比、股東現金流折現。**純假設示範，不是行情**：`台積電 2025Q4 估值 股價=TWD120 股數=1億股 近四季EPS=TWD10 每股淨值=TWD20 fcfe=TWD10億 growth=4% discount=9% terminal=2% years=5 bear=1% bull=7% step=1%`。年度 FCFE 非公司自由現金流；若要用近四季 FCF 代理需明示 `fcfe=ttm_fcf`。未提供市價時不猜填。
 

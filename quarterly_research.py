@@ -14,6 +14,7 @@ from valuation_analysis import valuation
 
 
 MODES = {
+    "auto": r"自主研究|深度研究|投資分析|長期投資|值得投資|反方論點|autonomous research|deep research|investment analysis",
     "valuation": r"估值|本益比|股價淨值比|合理價|現金流折現|valuation|DCF|(?<![a-z])p/?[eb](?![a-z])",
     "management": r"法說會|財測|管理層|風險分析|風險揭露|指引|earnings call|guidance|management outlook|risk analysis",
     "peer": r"同業比較|競爭力|競爭優勢比較|產業相對|比較.*(?:財務表現|營運表現)|peer comparison|competitive analysis",
@@ -56,9 +57,12 @@ def window(question, latest, default=4):
     return [shift(end, 1 - size + i) for i in range(size)] if 1 <= size <= 12 else []
 
 
-def read_book(collection, ticker):
+def read_book(collection, ticker, inventory=False):
     # 先以公司精確過濾，再分季檢查 chunk 唯一性。不可用本機日期推測最新財報。
-    rows = collection.get(where={"ticker": ticker.split('.')[0]}, include=["documents", "metadatas"])
+    rows = collection.get(where={"ticker": ticker.split('.')[0]}, include=["metadatas"] if inventory else ["documents", "metadatas"])
+    if inventory:
+        return {f'{m["year"]}{m["quarter"]}' for m in rows["metadatas"] if m and
+                str(m.get("ticker")) == ticker.split('.')[0] and re.fullmatch(r'20\d\dQ[1-4]', f'{m.get("year")}{m.get("quarter")}')}
     grouped = defaultdict(lambda: {"documents": [], "metadatas": []})
     for text, meta in zip(rows["documents"], rows["metadatas"], strict=True):
         if not meta:
@@ -209,11 +213,19 @@ async def research(state, collection):
     entities = NORMALIZER.extract_entities_from_text(scope) or NORMALIZER.extract_entities_from_text(state.get("standalone_question", "") if scope == question else "")
     tickers = [e["canonical_ticker"] for e in entities]
     plan = modes(question)
+    auto = "auto" in plan
+    lines, missing = [], []
+    if auto:
+        from autonomous_research import design, investigate, arguments, TASKS
+        if len(tickers) == 1 and ("peer" in plan or "競爭優勢" in question):
+            missing.append("未指定同業樣本，不推定產業地位")
+        plan = design(plan, len(tickers))
+        lines.append("**研究計畫**：" + " → ".join(TASKS[k] for k in plan) + " → 正反檢驗")
     if len(tickers) > 1 and "valuation" in plan and scope != question:
         return finish([], ["估值假設限單一公司，不可將同一組股價及股數套用到不同公司"])
     if not tickers or ("peer" in plan and len(tickers) < 2):
         return finish([], ["同業比較需指定至少兩家可識別公司" if "peer" in plan else "需指定可識別公司"])
-    rows = await asyncio.gather(*(asyncio.to_thread(read_book, collection, t) for t in tickers))
+    rows = await asyncio.gather(*(asyncio.to_thread(read_book, collection, t, auto) for t in tickers))
     books = dict(zip(tickers, rows, strict=True))
     common = set.intersection(*(set(b) for b in rows))
     latest = max(common, default=None) or max((p for b in rows for p in b), default=None)
@@ -221,9 +233,17 @@ async def research(state, collection):
     periods = window(scope, latest, 4 if many else 1)
     if not periods:
         return finish([], ["無季報或期間不明；請用 YYYYQn，最多連續十二季"])
-    data = await asyncio.gather(*(asyncio.to_thread(collect, t, periods, books[t], plan) for t in tickers))
-    facts = dict(zip(tickers, data, strict=True))
-    lines, missing = [], []
+    if auto:
+        studies = await asyncio.gather(*(investigate(collection, t, periods, plan, books[t]) for t in tickers))
+        facts = {}
+        for t, (sources, values, trace, gaps) in zip(tickers, studies, strict=True):
+            books[t], facts[t] = sources, values
+            lines.append(trace)
+            missing.extend(gaps)
+            lines.extend(arguments(t, periods[-1], values))
+    else:
+        data = await asyncio.gather(*(asyncio.to_thread(collect, t, periods, books[t], plan) for t in tickers))
+        facts = dict(zip(tickers, data, strict=True))
     for ticker in tickers:
         report, gaps = analyze(ticker, periods, books[ticker], question, plan, facts[ticker])
         lines.extend(report)
