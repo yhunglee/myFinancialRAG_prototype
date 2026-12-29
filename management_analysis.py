@@ -57,6 +57,9 @@ def _statements(doc, meta):
             call = True
         elif label and call:
             speaker, line = label.groups()
+        # 切塊可能切掉講者標題；不能把分析師第一人稱假設當成公司財測。
+        if meta.get('kind') == 'transcript' and not _EXEC.search(speaker):
+            continue
         if _OTHER.search(speaker) or speaker == "Q" or (call and speaker and not _EXEC.search(speaker) and speaker != "A"):
             continue
         for sentence in re.split(r"(?<=[.!?])\s+|(?<=[。！？])", line):

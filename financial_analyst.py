@@ -62,6 +62,9 @@ def section_claim(section, ticker, period, sources):
         return metric_claim(section, ticker, period, sources)
     found = {}
     for index, (doc, meta) in enumerate(sources):
+        if meta.get('kind') == 'transcript':
+            # 一般歸因節點沒有逐句講者資訊；交由管理層節點判斷。
+            continue
         for raw in re.split(r"(?<=[.!?。])\s+|\n", doc):
             raw = raw.strip()
             if not raw.endswith((".", "。")) or len(raw) > 550 or "|" in raw:

@@ -2,13 +2,31 @@
 
 ## Financial corpus / 金融研究資料庫
 
-Run `python filing_store.py` from the repo in py313 with the multilingual MiniLM model cached, or pass a trusted JSON manifest path. SQLite stores revisions; Chroma stores normalized vectors. This isolated research index does not replace the existing chat index. Text PDFs only; verify complex tables separately.
+Run `python filing_store.py` from the repo in py313 with the multilingual MiniLM model cached, or pass a trusted JSON manifest path. SQLite stores revisions; Chroma stores normalized vectors. This isolated research index does not replace the existing chat index. Text PDFs and UTF-8 text are supported; verify complex tables separately.
 
 在專案根目錄執行 `python filing_store.py` 匯入內附三份 PDF；`python filing_store.py .financial_data/manifest.json` 匯入其他資料。清單為 JSON 陣列，每筆含 `ticker`（字串）、`period`（2025Q4）、`kind`（earnings/transcript/slides/filing）、`language`（en/zh）、`url`、`path`（專案內）及 `published`（YYYY-MM-DD 或 null，未知日期不供歷史查詢）。每公司、季度、種類、語言代表一個版本序列。清單需先核對來源與日期，僅匯入可信 PDF。解析文字與換行，不保證還原所有表格或掃描頁。失敗記在 SQLite failures，修復後重跑。`.financial_data/` 不進 Git，仍可能被雲端同步；此庫非對話庫。
 
 Opt in before starting the agent: `set RAG_FILING_STORE=1` (Windows cmd). `set RAG_AS_OF=2025-12-31` pins a date-filtered snapshot for filing retrieval only, not conversation history or model knowledge. Restart after ingestion. Clear both variables to restore the default index.
 
 在 Windows cmd 設定上述變數後啟動 Agent，可用新索引。日期限定只作用於財報檢索，請另開新對話。內附檔未核實公告日，指定歷史日期時會排除。台積電與聯發科部分英文首頁表格依欄位還原，單季任務在向量 Top-K 之外補入符合的表格列，保留衝突檢查。未支援版型只保留原始文字。
+
+### Official sources / 官方資料與驗收
+
+```bat
+python sources_tw.py
+python filing_store.py .financial_data/manifest.json
+python audit_filings.py
+python financial_market.py sync
+python check_research_graph.py
+```
+
+The downloader validates 2023–2025 earnings releases (TSMC via SEC, MediaTek via IR) and available MediaTek transcripts. It reuses cached files. `--tsmc-transcripts` opts into attempting TSMC IR; access denial stops further requests to that host. Partial coverage is reported, not filled in. Check issuer terms before redistributing anything. `audit_filings.py` checks imported records, not completeness of the catalog. The six graph checks target this particular snapshot and its known gaps. TWSE monthly revenue and valuation use a separate local SQLite file; the first observation date is not backdated. The graph accepts explicit source requests, not automatic fusion of unrelated sources.
+
+首批 2023Q1–2025Q4 的兩家公司共 24 份業績新聞稿，不等同 24 份完整財務報告。另收錄聯發科 11 份逐字稿；2023Q3 連結錯季已排除，台積電官網拒絕存取。`sources_tw.py` 會沿用已驗證的本機快取，非自動偵測官網更正。逐字稿未確認發布日期，歷史查詢排除。TWSE 只在執行 sync 時觀測，不能以資料月份倒推公告日。以下範例在啟用新索引後使用：
+
+- `台積電 2023Q1 至 2025Q4 營收趨勢`：最早幾季可能缺更早比較基期。
+- `聯發科 2023Q1 至 2025Q4 法說會逐字稿：AI`：逐季列第一個關鍵字命中、原文頁與連結，非管理層結論。
+- `台積電 TWSE 快照 2026-12-30`：請改為實際觀測日，日期不得超過 RAG_AS_OF 限制。快照資料保存在 `.financial_data/market.sqlite3`。
 
 ### Finance benchmark v1 / 金融元件基準
 
@@ -551,7 +569,7 @@ Increasing `top_k` from 5 to 10 improved both Faithfulness and Context Recall in
 
 2. Some underlying RAG service state is not yet fully isolated for concurrent multi-user scenarios.
 
-3. The current deterministic calculator supports only numerical differences.
+3. The calculator supports differences, growth, ratios and other validated operations; unsupported units and mixed currencies require additional evidence.
 
 4. Evidence reuse currently uses rule-based matching of company, reporting period, and financial topic.
 
@@ -1122,7 +1140,7 @@ context_recall           : 0.7320
 
 2. 部分底層 RAG Service State 尚未針對 Concurrent Multi-user Scenario 完全隔離。
 
-3. Deterministic Calculator 目前僅支援數值 `difference`。
+3. Calculator 支援差額、成長率、比率等已驗證運算；幣別不同或單位不明時不直接計算。
 
 4. Evidence Reuse 目前主要以 company、reporting period 與 financial topic 的 rule-based matching 判斷。
 

@@ -165,6 +165,9 @@ def extract_fact(item, ticker):
         return None
     facts = {}
     for index, (doc, meta) in enumerate(zip(contexts, metadata)):
+        if meta.get('kind') == 'transcript':
+            # 分析師提問或財測不能替代已揭露實績。
+            continue
         if str(meta.get("ticker")) != ticker.split(".")[0] or not isinstance(meta.get("chunk_index"), int):
             continue
         document_period = f"{meta.get('year')}{meta.get('quarter')}"

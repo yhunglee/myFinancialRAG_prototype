@@ -14,6 +14,8 @@ from valuation_analysis import valuation
 
 
 MODES = {
+    'snapshot': r'TWSE\s*快照|證交所快照',
+    'transcript_search': r'法說會逐字稿\s*[:：]',
     "report": r"投資(?:研究|分析)?報告|研究報告|匯出報告|investment (?:research )?report|equity research report|export report",
     "auto": r"自主研究|深度研究|投資分析|長期投資|值得投資|反方論點|autonomous research|deep research|investment analysis",
     "valuation": r"估值|本益比|股價淨值比|合理價|現金流折現|valuation|DCF|(?<![a-z])p/?[eb](?![a-z])",
@@ -240,6 +242,9 @@ async def research(state, collection):
     entities = NORMALIZER.extract_entities_from_text(scope) or NORMALIZER.extract_entities_from_text(state.get("standalone_question", "") if scope == question else "")
     tickers = [e["canonical_ticker"] for e in entities]
     plan = modes(question)
+    if 'snapshot' in plan or 'transcript_search' in plan:
+        from research_sources import evidence_search
+        return finish(*await asyncio.to_thread(evidence_search, question, tickers, collection, window))
     full = "report" in plan
     auto = "auto" in plan or full
     lines, missing = [], []
