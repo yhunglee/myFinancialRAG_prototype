@@ -16,6 +16,10 @@ Opt in before starting the agent: `set RAG_FILING_STORE=1` (Windows cmd). `set R
 
 60 題來自兩份 2025Q4 英文文件的 9 列及比較欄，不是 60 份獨立證據。27 題查值、18 題跨季差額／百分點、6 題跨公司差額、9 題日期拒答。拒答只驗未知公告日排除，不代表所有時間洩漏已解決。數值以新台幣百萬元或百分率比對，另核對頁碼、檔名及原文。結果僅適合比較檢索與計算，不能外推至其他公司或法說會。
 
+`python finance_judge.py --limit 2` runs a local RAGAS pilot after the benchmark. Use LM Studio on 127.0.0.1:1234 with `gemma-4-e2b-it` exposed as `local_model`. It evaluates the two current-quarter revenue lookups by default, not all 60 cases. Missing scores fail the run; see the per-metric CSV files under `.financial_data/`.
+
+評分使用元件輸出與完整檢索片段，不是生成報告。拒答另由程式核對。使用 `--limit 51` 可跑完基準的非拒答題；與原有 52 題不同，不能直接比較。生成式裁判的忠實度評分不能取代幣別、倍率及原文核對。
+
 ## Quick start / Windows 一鍵啟動與資料庫設定
 
 On Windows, double-click **`start_chainlit.bat`**. It activates `py313`, initializes SQLite when needed and starts Chainlit on loopback. The first launch prompts for the `local` account password. This is a login password, not database encryption.
