@@ -28,6 +28,12 @@ The downloader validates 2023–2025 earnings releases (TSMC via SEC, MediaTek v
 - `聯發科 2023Q1 至 2025Q4 法說會逐字稿：AI`：逐季列第一個關鍵字命中、原文頁與連結，非管理層結論。
 - `台積電 TWSE 快照 2026-12-30`：請改為實際觀測日，日期不得超過 RAG_AS_OF 限制。快照資料保存在 `.financial_data/market.sqlite3`。
 
+### Quarterly retrieval benchmark / 跨年度檢索實驗
+
+Run `python bench_releases.py` after `python audit_filings.py`. The 24 questions use known ticker, quarter and metric. Scores measure verified numeric extraction, not raw vector relevance, planner quality or end-to-end latency. The reference amount is checked against the same issuer release, not an independent provider. The file `.financial_data/release-benchmark.csv` records each setting, date, source and timing. The before-release control expects no documents in this particular corpus.
+
+首批 38 份文件，1,372 個可見片段。先限定公司與季度，再檢索。完整索引的純向量 Top-5 / 10 / 20 分別核對成功 14 / 19 / 24 題（各 24 題）；補入已驗證數值列後均為 24 題。公告前一天與公告日另測 Top-5；前一天兩種方法都正確拒答 24 題，當日純向量 22 題、補列 24 題。以日為單位，不能模擬公告當日盤中時序。補列會增加讀取量；時間只計查詢與取值，不含向量編碼、模型和 UI。這不是 240 道不同題目，也不代表所有金融問題都能答對。
+
 ### Finance benchmark v1 / 金融元件基準
 
 `python finance_bench.py` checks two pinned PDFs, builds an isolated index and writes `.financial_data/bench-{vector,hybrid}-{5,10,20}.json`. 60 component cases share nine source rows. Company, metric, period and operation are supplied; this is NOT an end-to-end or RAGAS score. Timings exclude embedding, planner and LLM. Hybrid retrieves extra checked rows beyond K.
