@@ -7,6 +7,7 @@ from sentence_transformers import SentenceTransformer
 import json
 import re
 from entity_normalizer import StockEntityNormalizer
+from financial_calculator import growth_period
 from financial_facts import extract_fact, fact_name
 from typing import AsyncGenerator, TypeAlias
 from rag_event import RAGEvent
@@ -531,19 +532,6 @@ class FinancialRAGService:
         top_k=top_k,
       )
 
-      # 單季營收已有唯一原文時，直接產生標準金額供後續雙重核對。
-      # 不讓生成模型抄寫數字或換算倍率；Calculator 仍會重讀證據並驗證答案。
-      entity = self.normalizer.normalize(company)
-      if (entity and fact_name(task) == "revenue" and period
-          and len(retrieved_contexts) == 1 and retrieved_contexts.keys() == retrieved_metadata.keys()):
-        key = next(iter(retrieved_contexts))
-        item = dict(task, retrieved_contexts=retrieved_contexts[key], metadata=retrieved_metadata[key])
-        fact = extract_fact(item, entity["canonical_ticker"])
-        if fact and fact["currency"] in ("TWD", "USD"):
-          prefix = "NT$" if fact["currency"] == "TWD" else "US$"
-          answer = f'{company} {period} 營收：{prefix}{fact["value"]} {fact["unit"]}。'
-          return answer, retrieved_contexts, retrieved_metadata
-
       context_text = (
         self.build_compared_results(
           retrieved_contexts
@@ -627,6 +615,21 @@ class FinancialRAGService:
         where_filter=None,
       )
       
+
+    # 快速與備援檢索共用同一關卡，避免原文衝突時退回模型猜測金額。
+    quarter = growth_period(period) if isinstance(period, str) else None
+    if quarter and quarter[1] and fact_name(task) == "revenue":
+      entity = self.normalizer.normalize(company) if company else None
+      answer = "無法從財報原文唯一核對單季營收，請確認公司、季度、幣別及金額。"
+      if (entity and len(retrieved_contexts) == 1
+          and retrieved_contexts.keys() == retrieved_metadata.keys()):
+        key = next(iter(retrieved_contexts))
+        item = dict(task, retrieved_contexts=retrieved_contexts[key], metadata=retrieved_metadata[key])
+        fact = extract_fact(item, entity["canonical_ticker"])
+        if fact and fact["currency"] in ("TWD", "USD"):
+          prefix = "NT$" if fact["currency"] == "TWD" else "US$"
+          answer = f'{company} {period} 營收：{prefix}{fact["value"]} {fact["unit"]}。'
+      return answer, retrieved_contexts, retrieved_metadata
 
     """
     Answer generation

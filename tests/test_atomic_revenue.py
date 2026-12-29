@@ -37,6 +37,27 @@ def test_no_model_rewriting_amounts_before_calculator():
                                     ["Revenue was NT$1 billion in 3Q25."]])
 def test_never_accept_unverified_revenue(texts):
     service = build(texts)
+    service.llm_client.chat.completions.create.return_value.choices[0].message.content = "營收 NT$999 billion"
     task = dict(company="台積電", period="2025Q4", topic="營收", query="台積電 2025Q4 營收")
     answer, _, _ = service.rag_task(task, 5)
     assert "NT$" not in answer
+    assert "無法" in answer
+    service.llm_client.chat.completions.create.assert_not_called()
+
+
+def test_legacy_retrieval_cannot_bypass_revenue_check():
+    service = build(["Revenue was NT$1 billion in 3Q25."])
+    docs, meta = service._prepare_task_retrieval.return_value
+    service._prepare_task_retrieval.side_effect = ValueError("fallback")
+    service._rag_core = Mock(return_value=([], docs, meta))
+    task = dict(company="台積電", period="2025Q4", topic="營收", query="台積電 2025Q4 營收")
+    answer, contexts, metadata = service.rag_task(task, 5)
+    assert "無法" in answer and (contexts, metadata) == (docs, meta)
+    service.llm_client.chat.completions.create.assert_not_called()
+
+
+def test_annual_revenue_keeps_existing_generation_path():
+    service = build(["Annual revenue was NT$4 billion in 2025."])
+    task = dict(company="台積電", period="2025", topic="營收", query="台積電 2025 全年營收")
+    service.rag_task(task, 5)
+    service.llm_client.chat.completions.create.assert_called_once()
