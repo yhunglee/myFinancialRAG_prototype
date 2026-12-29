@@ -8,7 +8,7 @@ from financial_calculator import (
   normalize_financial_value_to_million, ordered_ids,
 )
 
-from financial_facts import extract_fact
+from financial_facts import direct_fact_answer, extract_fact
 from agent_state import (
   FinancialResearchState,
   ResearchTaskState,
@@ -1957,6 +1957,20 @@ def report_writer(state: FinancialResearchState) -> dict:
   # 缺少必要的計算結果時，不讓模型自行補算未驗證的數字。
   if state.get("calculation_required") and not calculation_results:
     return {"final_answer": state.get("calculation_error") or "目前無法確認差額，因為計算器未取得有效的計算結果。"}
+
+  # 限定單一數值查詢；比較、原因分析與計算保留原有路由。
+  if (len(evidence) == 1 and state.get("intent") == "single_company"
+      and len(state.get("periods", [])) <= 1 and len(state.get("companies", [])) <= 1
+      and re.search(r"多少|幾元|為何值|how much|what (?:is|was)", question, re.I)
+      and not re.search(r"比較|原因|分析|成長|增減|年增|季增|差額|變化|why|growth|change", question, re.I)):
+    item = evidence[0]
+    ticker = normalize_company_for_reuse(item.get("company"))
+    if ((state.get("companies") and normalize_company_for_reuse(state["companies"][0]) != ticker)
+        or (state.get("periods") and state["periods"][0] != item.get("period"))):
+      return {"final_answer": "檢索證據與指定公司或期間不一致，無法核對數值。"}
+    answer = direct_fact_answer(item, ticker)
+    if answer is not None:
+      return {"final_answer": answer}
 
   system_prompt = """
   You are a financial research report writer for a RAG system.

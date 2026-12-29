@@ -28,6 +28,18 @@ class FinancialFact:
 
 
 LABELS = {
+    "net_income": ("net income", "net profit"),
+    "parent_income": ("net income attributable to the parent company",
+                      "net income attributable to shareholders of the parent company"),
+    "basic_eps": ("basic eps", "basic earnings per share"),
+    "diluted_eps": ("diluted eps", "diluted earnings per share"),
+    "eps": ("eps", "earnings per share"),
+    "ocf": ("operating cash flow", "net operating sources/(uses)", "net cash provided by operating activities"),
+    "fcf": ("free cash flow",),
+    "capex": ("capital expenditures", "capital expenditure"),
+    "assets": ("total assets",),
+    "liabilities": ("total liabilities",),
+    "equity": ("total equity", "shareholders' equity", "total shareholders' equity"),
     "revenue": ("net revenue", "net sales", "revenue"),
     "gross": ("gross profit",),
     "operating": ("operating income", "operating profit", "income from operations"),
@@ -56,10 +68,17 @@ def number(text, rate):
 
 def narrative(doc, name, target, report):
     rate = name.endswith("margin")
-    labels = "|".join(map(re.escape, LABELS[name]))
+    labels = "|".join(re.escape(s).replace(r"\ ", r"\s+") for s in LABELS[name])
     amount = rf"{NUMBER}\s*%" if rate else MONEY
+    if name.endswith("eps"):
+        # 每股金額不套用公司總額的百萬或十億倍率。
+        amount = rf"(?:NT|US)\$\s*{NUMBER}(?![\d,]|\.\d|\s+(?:million|billion))"
+    verb = "was"
+    if name == "fcf":
+        # increased by 是增量，to an inflow of 後面才是本季淨流入。
+        verb = rf"(?:was|increased\s+by\s+{MONEY}\s+to\s+an\s+inflow\s+of)"
     # 句首限定指標，避免把上一年度、部門或其他利潤數字誤歸到全公司。
-    pattern = re.compile(rf"^(?:[-•]\s*(?:l\s+)?)?(?:{labels})\s+was\s+({amount})(?=$|[.,;\s])", re.I)
+    pattern = re.compile(rf"^(?:[-•]\s*(?:l\s+)?)?(?:{labels})\s+{verb}\s+({amount})(?=$|[.,;\s])", re.I)
     section = None
     for raw in doc.splitlines():
         line = raw.strip()
@@ -75,14 +94,20 @@ def narrative(doc, name, target, report):
             continue
         sentence = re.split(r"(?<=[.!?])\s+|;", line, maxsplit=1)[0]
         suffix = sentence[match.end():]
-        explicit = re.match(r"\s+in\s+(.+)", suffix, re.I)
+        explicit = re.match(r"\s+(?:in|for)\s+(.+)", suffix, re.I)
         # 同一季報可能同列全年資料；無季度標題時，至少要有季比較標記。
         period = section or (report if PERIOD.search(suffix) else None)
         if explicit:
             label = PERIOD.match(explicit[1])
             period = period_of(label) if label else None
         if target == period and not re.search(r"\b(?:full year|annual|fiscal year)\b", sentence, re.I):
-            yield number(match[1], rate), sentence, None
+            if name.endswith("eps"):
+                currency, value = match[1].split("$")
+                yield (value.strip().replace(",", ""), "per_share", "TWD" if currency.upper() == "NT" else "USD"), sentence, None
+            else:
+                yield number(match[1], rate), sentence, None
+        if name.endswith("eps"):
+            continue
         # 比較期必須直接出現在該金額之後，不能借用其他數字的季度。
         for other in re.finditer(rf"\bfrom\s+({amount})\s+in\s+([1-4]Q\s*(?:20)?\d{{2}})\b", suffix, re.I):
             if target < report and period_of(PERIOD.fullmatch(other[2])) == target:
@@ -105,6 +130,8 @@ def table(doc, name, target):
         if first is None or cells[first].lower() not in LABELS[name]:
             continue
         start, columns = header
+        if len(cells) != len(columns) or name.endswith("eps"):
+            continue
         units = "\n".join(lines[max(0, start-1):start+1])
         for col, label in enumerate(columns):
             match = PERIOD.fullmatch(label)
@@ -123,10 +150,14 @@ def table(doc, name, target):
             yield parsed, "\n".join(lines[max(0, start-1):index+1]), col
 
 
+def fact_name(item):
+    topic = metric(item)
+    return next((k for k, labels in LABELS.items() if topic in labels), topic)
+
+
 def extract_fact(item, ticker):
     """只接受已配對的公司和季度；重複片段合併，來源互相矛盾時拒算。"""
-    topic = metric(item)
-    name = next((k for k, labels in LABELS.items() if topic in labels), topic)
+    name = fact_name(item)
     target = growth_period(item.get("period"))
     contexts = item.get("retrieved_contexts") or []
     metadata = item.get("metadata") or []
@@ -140,13 +171,37 @@ def extract_fact(item, ticker):
         report = growth_period(document_period)
         if not report or report < target or not isinstance(doc, str):
             continue
-        for parsed, quote, column in (*narrative(doc, name, target, report), *table(doc, name, target)):
+        # 未指定 EPS 口徑時，即使基本與稀釋數字相同也不能任選一種。
+        names = (name, "basic_eps", "diluted_eps") if name == "eps" else (name,)
+        rows = ((basis, row) for basis in names for row in (
+            *narrative(doc, basis, target, report), *table(doc, basis, target)))
+        for basis, (parsed, quote, column) in rows:
             if parsed is None:
                 continue
             value, unit, currency = parsed
             with localcontext() as ctx:
                 ctx.prec = 50
-                key = currency, Decimal(value) * (1000 if unit == "billion" else 1)
+                key = basis, currency, Decimal(value) * (1000 if unit == "billion" else 1)
             source = Source(document_period, meta["chunk_index"], index, quote, column)
-            facts.setdefault(key, FinancialFact(item["company"], ticker, item["period"], name, value, unit, currency, source))
+            facts.setdefault(key, FinancialFact(item["company"], ticker, item["period"], basis, value, unit, currency, source))
     return asdict(next(iter(facts.values()))) if len(facts) == 1 else None
+
+EPS_LABEL = {"basic_eps": "基本每股盈餘", "diluted_eps": "稀釋每股盈餘", "eps": "每股盈餘"}
+
+
+def direct_fact_answer(item, ticker):
+    """單季單指標直接引用原文；不採用模型答案或先前快取的數字。"""
+    name = fact_name(item)
+    period = growth_period(item.get("period"))
+    if name not in LABELS or not period or not period[1]:
+        return None
+    fact = extract_fact(item, ticker)
+    title = f'{item["company"]} {item["period"]}'
+    if not fact:
+        return f'{title} 的{item["topic"]}無法從財報原文唯一核對，請確認期間、指標口徑及完整表頭。'
+    label = EPS_LABEL.get(fact["metric"], item["topic"])
+    source = fact["source"]
+    prefix = {"TWD": "NT$", "USD": "US$", None: ""}[fact["currency"]]
+    unit = {"per_share": "/股", "%": "%"}.get(fact["unit"], " " + fact["unit"])
+    return (f'{title} 的{label}為 {prefix}{fact["value"]}{unit}。'
+            f'〔{ticker} {source["document_period"]}，chunk {source["chunk_index"]}〕')

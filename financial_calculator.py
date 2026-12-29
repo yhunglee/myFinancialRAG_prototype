@@ -130,6 +130,17 @@ def detect(question):
 def metric(item):
   topic = (item.get("topic") or "").lower().strip()
   for key, names in {
+      "net_income": {"稅後淨利", "本期淨利", "淨利", "net income", "net profit"},
+      "parent_income": {"歸屬母公司淨利", "歸屬母公司業主淨利", "歸母淨利", "net income attributable to the parent company", "net income attributable to shareholders of the parent company"},
+      "eps": {"eps", "每股盈餘", "earnings per share"},
+      "basic_eps": {"基本每股盈餘", "基本eps", "basic eps", "basic earnings per share"},
+      "diluted_eps": {"稀釋每股盈餘", "稀釋eps", "diluted eps", "diluted earnings per share"},
+      "ocf": {"營業現金流", "營業活動現金流量", "operating cash flow", "cash flow from operations"},
+      "fcf": {"自由現金流", "自由現金流量", "free cash flow"},
+      "capex": {"資本支出", "capital expenditures", "capital expenditure"},
+      "assets": {"總資產", "資產總額", "total assets"},
+      "liabilities": {"總負債", "負債總額", "total liabilities"},
+      "equity": {"股東權益", "權益總額", "shareholders' equity", "total equity"},
       "revenue": {"營收", "淨營收", "營業收入", "營業收入淨額", "revenue", "net revenue", "net sales"},
       "gross": {"毛利", "毛利額", "營業毛利", "gross profit"},
       "operating": {"營業利益", "營業利潤", "營益", "operating income", "operating profit"},
@@ -203,6 +214,8 @@ def verified_operand(item, extract):
     raise ValueError("找不到唯一可核對的財報原文")
   value = Decimal(fact["value"])
   unit, currency = fact["unit"], fact["currency"]
+  if unit == "per_share":
+    raise ValueError("每股盈餘不能當成總金額計算")
   normalized = value if unit == "%" else normalize_financial_value_to_million(value, unit)
   if (not answer or answer["currency"] != currency or answer["normalized_value"] != normalized
       or (unit == "%") != (extract is rate_operand)):
