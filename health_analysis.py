@@ -40,7 +40,7 @@ def _checked(facts, ticker, period):
 
 def _operand(fact):
     source = fact["source"]
-    chunks = source.get("chunk_indices", [source["chunk_index"]])
+    chunks = source.get("chunks", source.get("chunk_indices", [source["chunk_index"]]))
     cites = "".join(f'〔{fact["ticker"]} {source["document_period"]}，chunk {i}〕' for i in chunks)
     unit = fact["unit"]
     suffix = {"天": " 天", "%": "%"}.get(unit, f' {fact["currency"]} {unit}')

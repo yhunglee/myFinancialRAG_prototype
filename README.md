@@ -78,6 +78,8 @@ start_chainlit.bat
 
 ## Financial analyst
 
+Phase 8: `TSMC MediaTek peer comparison 2025Q4` compares same-period revenue, margins and YoY growth. The median represents only the named sample. No currency conversion or ranking incomplete samples.
+
 Phase 7: `TSMC 2025Q4 financial health` reports profitability, leverage, liquidity, cash flow and efficiency. Quarterly ROE/ROA require net income and two consecutive balance sheets; no annualization.
 
 Phase 6: `TSMC 2025Q4 last 4 quarters revenue trend` uses local filings, exact prior quarters and YoY baselines. Missing periods are not interpolated.
@@ -606,6 +608,8 @@ start_chainlit.bat
 ```
 
 ## 金融分析師
+
+Phase 8：`台積電與聯發科 2025Q4 同業比較`。以同季營收、毛利率、營益率、營收年增率衡量相對表現；僅列指定樣本中位數，不代表全產業。混幣不換算，樣本不全不排名。
 
 Phase 7：`台積電 2025Q4 財務健檢` 包含獲利、槓桿、流動性、現金流及效率。單季 ROE、ROA 與總資產週轉率採相鄰季末平均存量，不年化。缺資料不以歸母淨利冒充合併淨利。
 

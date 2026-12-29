@@ -8,9 +8,11 @@ from entity_normalizer import StockEntityNormalizer
 from financial_analyst import select_sources, section_claim
 from financial_facts import LABELS, extract_fact
 from health_analysis import augment, health
+from research_tables import table_evidence
 
 
 MODES = {
+    "peer": r"同業比較|競爭力|競爭優勢比較|產業相對|比較.*(?:財務表現|營運表現)|peer comparison|competitive analysis",
     "health": r"健檢|財務健康|償債能力|營運效率|獲利能力|負債比率|流動比率|RO[AE](?![a-z])|financial health",
     "trend": r"趨勢|轉折|跨季|trend|(?:最近|過去|近)\s*[一二三四五六七八九十兩\d]+\s*季.*(?:走勢|分析)",
 }
@@ -77,7 +79,8 @@ def facts_for(ticker, period, sources, keys):
 
 def cite(fact):
     src = fact["source"]
-    return f'〔{fact["ticker"]} {src["document_period"]}，chunk {src["chunk_index"]}〕'
+    indices = src.get("chunks", src.get("chunk_indices", [src["chunk_index"]]))
+    return "".join(f'〔{fact["ticker"]} {src["document_period"]}，chunk {i}〕' for i in indices)
 
 
 def amount(fact):
@@ -148,16 +151,27 @@ def finish(lines, missing):
                 failure_type="missing_evidence" if missing else "none")
 
 
-def analyze(ticker, periods, sources, question, plan):
+def collect(ticker, periods, sources, plan):
     # 只用截至分析終點已發布的季報，缺文件可取後續季報明列的比較期欄位。
     needed = {shift(p, n) for p in periods for n in (0, -1, -4)}
     facts = {}
     for period in sorted(needed):
         contexts = sources.get(period) or [s for p in sorted(sources) if period < p <= periods[-1] for s in sources[p]]
-        keys = LABELS if "health" in plan and sources.get(period) else METRICS
+        keys = LABELS if "health" in plan and sources.get(period) else {"revenue", "gross_margin", "operating_margin", "gross", "operating"}
         facts[period] = facts_for(ticker, period, contexts, keys)
         if "health" in plan and sources.get(period):
             facts[period].update(augment(ticker, period, sources[period], facts[period]))
+        # 交叉比對完整表格和單段原文，衝突不可任選一方。
+        for key, extra in table_evidence(ticker, period, contexts, ("gross", "operating", "gross_margin", "operating_margin", "revenue")).items():
+            existing = facts[period].get(key)
+            if not existing:
+                facts[period][key] = extra
+            elif existing["currency"] != extra["currency"] or amount(existing) != amount(extra):
+                del facts[period][key]
+    return facts
+
+
+def analyze(ticker, periods, sources, question, plan, facts):
     lines, missing = [], []
     if "trend" in plan:
         lines, missing = trend(ticker, periods, facts, sources, question)
@@ -173,13 +187,26 @@ async def research(state, collection):
     question = state["question"]
     entities = NORMALIZER.extract_entities_from_text(question) or NORMALIZER.extract_entities_from_text(state.get("standalone_question", ""))
     tickers = [e["canonical_ticker"] for e in entities]
-    if len(tickers) != 1:
-        return finish([], ["需指定單一可識別公司"])
-    ticker = tickers[0]
-    sources = await asyncio.to_thread(read_book, collection, ticker)
     plan = modes(question)
-    periods = window(question, max(sources, default=None), 4 if "trend" in plan else 1)
+    if not tickers or ("peer" in plan and len(tickers) < 2):
+        return finish([], ["同業比較需指定至少兩家可識別公司" if "peer" in plan else "需指定可識別公司"])
+    rows = await asyncio.gather(*(asyncio.to_thread(read_book, collection, t) for t in tickers))
+    books = dict(zip(tickers, rows, strict=True))
+    common = set.intersection(*(set(b) for b in rows))
+    latest = max(common, default=None) or max((p for b in rows for p in b), default=None)
+    periods = window(question, latest, 4 if "trend" in plan else 1)
     if not periods:
         return finish([], ["無季報或期間不明；請用 YYYYQn，最多連續十二季"])
-    lines, missing = await asyncio.to_thread(analyze, ticker, periods, sources, question, plan)
+    data = await asyncio.gather(*(asyncio.to_thread(collect, t, periods, books[t], plan) for t in tickers))
+    facts = dict(zip(tickers, data, strict=True))
+    lines, missing = [], []
+    for ticker in tickers:
+        report, gaps = analyze(ticker, periods, books[ticker], question, plan, facts[ticker])
+        lines.extend(report)
+        missing.extend(f"{ticker} {gap}" for gap in gaps)
+    if "peer" in plan:
+        from peer_analysis import peers
+        report, gaps = peers(facts, periods)
+        lines.extend(report)
+        missing.extend(gaps)
     return finish([f"資料期間：{periods[0]} 至 {periods[-1]}（依本機財報，非即時資料）", *lines], missing)
