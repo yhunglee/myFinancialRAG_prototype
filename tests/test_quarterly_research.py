@@ -70,3 +70,12 @@ def test_call_and_actual_across_years():
     db = Local([(guide, row("2025Q4", 1, 1)[1]), row("2026Q1", 11, 40)])
     result = asyncio.run(research({"question": "台積電 2025Q4 至 2026Q1 法說會財測與實績"}, db))
     assert "符合財測" in result["final_answer"] and "法說會 CFO" in result["final_answer"]
+
+
+def test_assumptions_are_not_tickers_or_dates():
+    db = Local([row("2025Q4", 108, 45)])
+    params = " 估值 股價=TWD120 股數=1億股 近四季EPS=TWD10 每股淨值=TWD20 fcfe=TWD10億 growth=4% discount=9% terminal=2% years=5 bear=1% bull=7% step=1%"
+    result = asyncio.run(research({"question": "台積電" + params}, db))
+    assert result["sufficient"] and "158.75" in result["final_answer"]
+    assert "139.55～180.14" in result["final_answer"]
+    assert not asyncio.run(research({"question": "台積電與聯發科" + params}, db))["sufficient"]

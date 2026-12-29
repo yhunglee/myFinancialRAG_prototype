@@ -10,9 +10,11 @@ from financial_facts import LABELS, extract_fact
 from health_analysis import augment, health
 from research_tables import table_evidence
 from management_analysis import management
+from valuation_analysis import valuation
 
 
 MODES = {
+    "valuation": r"估值|本益比|股價淨值比|合理價|現金流折現|valuation|DCF|(?<![a-z])p/?[eb](?![a-z])",
     "management": r"法說會|財測|管理層|風險分析|風險揭露|指引|earnings call|guidance|management outlook|risk analysis",
     "peer": r"同業比較|競爭力|競爭優勢比較|產業相對|比較.*(?:財務表現|營運表現)|peer comparison|competitive analysis",
     "health": r"健檢|財務健康|償債能力|營運效率|獲利能力|負債比率|流動比率|RO[AE](?![a-z])|financial health",
@@ -156,10 +158,14 @@ def finish(lines, missing):
 def collect(ticker, periods, sources, plan):
     # 只用截至分析終點已發布的季報，缺文件可取後續季報明列的比較期欄位。
     needed = {shift(p, n) for p in periods for n in (0, -1, -4)}
+    if "valuation" in plan:
+        needed.update(shift(periods[-1], -i) for i in range(4))
     facts = {}
     for period in sorted(needed):
         contexts = sources.get(period) or [s for p in sorted(sources) if period < p <= periods[-1] for s in sources[p]]
         keys = LABELS if "health" in plan and sources.get(period) else {"revenue", "gross_margin", "operating_margin", "gross", "operating"}
+        if "valuation" in plan:
+            keys = set(keys) | {"eps", "basic_eps", "diluted_eps", "fcf", "equity"}
         facts[period] = facts_for(ticker, period, contexts, keys)
         if "health" in plan and sources.get(period):
             facts[period].update(augment(ticker, period, sources[period], facts[period]))
@@ -177,6 +183,11 @@ def analyze(ticker, periods, sources, question, plan, facts):
     lines, missing = [], []
     if "trend" in plan:
         lines, missing = trend(ticker, periods, facts, sources, question)
+    if "valuation" in plan:
+        ttm = [shift(periods[-1], i) for i in range(-3, 1)]
+        rows, gaps = valuation(ticker, ttm, facts, question)
+        lines.extend(rows)
+        missing.extend(gaps)
     if "management" in plan:
         with localcontext() as ctx:
             ctx.prec = 50
@@ -193,9 +204,13 @@ def analyze(ticker, periods, sources, question, plan, facts):
 
 async def research(state, collection):
     question = state["question"]
-    entities = NORMALIZER.extract_entities_from_text(question) or NORMALIZER.extract_entities_from_text(state.get("standalone_question", ""))
+    # 數字假設可能和股票代號或年份相同，不可當成公司或財報期間。
+    scope = re.split(r"\s+[^\s=＝]+[=＝]", question, maxsplit=1)[0]
+    entities = NORMALIZER.extract_entities_from_text(scope) or NORMALIZER.extract_entities_from_text(state.get("standalone_question", "") if scope == question else "")
     tickers = [e["canonical_ticker"] for e in entities]
     plan = modes(question)
+    if len(tickers) > 1 and "valuation" in plan and scope != question:
+        return finish([], ["估值假設限單一公司，不可將同一組股價及股數套用到不同公司"])
     if not tickers or ("peer" in plan and len(tickers) < 2):
         return finish([], ["同業比較需指定至少兩家可識別公司" if "peer" in plan else "需指定可識別公司"])
     rows = await asyncio.gather(*(asyncio.to_thread(read_book, collection, t) for t in tickers))
@@ -203,7 +218,7 @@ async def research(state, collection):
     common = set.intersection(*(set(b) for b in rows))
     latest = max(common, default=None) or max((p for b in rows for p in b), default=None)
     many = "trend" in plan or re.search(r"歷史財測|財測.*實績|guidance.*actual", question, re.I)
-    periods = window(question, latest, 4 if many else 1)
+    periods = window(scope, latest, 4 if many else 1)
     if not periods:
         return finish([], ["無季報或期間不明；請用 YYYYQn，最多連續十二季"])
     data = await asyncio.gather(*(asyncio.to_thread(collect, t, periods, books[t], plan) for t in tickers))

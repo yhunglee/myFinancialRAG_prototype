@@ -78,6 +78,8 @@ start_chainlit.bat
 
 ## Financial analyst
 
+Phase 10: P/E, P/B and FCFE DCF. **Hypothetical inputs only**, not market quotes: `TSMC 2025Q4 valuation price=TWD120 shares=100000000 ttm_eps=TWD10 bvps=TWD20 fcfe=TWD1billion growth=4% discount=9% terminal=2% years=5 bear=1% bull=7% step=1%`. Supply annual equity cash flow, or explicitly opt into `fcfe=ttm_fcf` as a proxy.
+
 Phase 9: `TSMC guidance vs actual 2025Q4` checks dated guidance against same-basis actuals and quotes management and risk disclosures. Earnings calls require indexed text with identifiable speakers; there is no live transcript feed.
 
 Phase 8: `TSMC MediaTek peer comparison 2025Q4` compares same-period revenue, margins and YoY growth. The median represents only the named sample. No currency conversion or ranking incomplete samples.
@@ -610,6 +612,8 @@ start_chainlit.bat
 ```
 
 ## 金融分析師
+
+Phase 10：本益比、股價淨值比、股東現金流折現。**純假設示範，不是行情**：`台積電 2025Q4 估值 股價=TWD120 股數=1億股 近四季EPS=TWD10 每股淨值=TWD20 fcfe=TWD10億 growth=4% discount=9% terminal=2% years=5 bear=1% bull=7% step=1%`。年度 FCFE 非公司自由現金流；若要用近四季 FCF 代理需明示 `fcfe=ttm_fcf`。未提供市價時不猜填。
 
 Phase 9：`台積電 2025Q4 歷史財測與實績、法說會及風險分析`。依揭露季列出原文，營收、毛利率及營益率只比對可核對的同口徑實績。需先匯入法說會文字並能辨識講者，不會自動下載逐字稿。
 
