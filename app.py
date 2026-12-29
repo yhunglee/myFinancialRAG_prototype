@@ -3,7 +3,40 @@ from __future__ import annotations
 """
 Chainlit 的主要檔案
 """
+import asyncio
+import os
+
 import chainlit as cl
+from chainlit.utils import utc_now
+from chat_history import History, restore_turns
+
+history = History()
+os.environ["CHAINLIT_AUTH_SECRET"] = history.profile()["secret"]
+
+
+@cl.data_layer
+def data_layer():
+  return history
+
+
+@cl.password_auth_callback
+async def login(username: str, password: str):
+  if await asyncio.to_thread(history.authenticate, username, password):
+    return cl.User(identifier="local")
+  return None
+
+
+@cl.on_chat_resume
+async def resume(thread):
+  cl.user_session.set("chat_history", restore_turns(thread))
+  # 證據只從伺服器端讀取，避免把整份檢索文件暴露在 UI 的 metadata。
+  last = next((s for s in reversed(thread["steps"])
+               if s["type"] in ("user_message", "assistant_message")), None)
+  evidence = []
+  if last and last["type"] == "assistant_message":
+    evidence = await history.evidence(thread["id"], last["id"])
+  cl.user_session.set("previous_validated_evidence", evidence)
+
 
 from agent_graph import build_agent_graph
 
@@ -38,6 +71,8 @@ def create_initial_state(
     "current_task": 0,
     "evidence": [],
 
+    "task_results": [],
+
     # evidence_checker
     "sufficient": False,
     "missing_information": [],
@@ -64,9 +99,9 @@ STEP_NAMES = {
   "intent_router": "Understanding Question",
   "research_planner": "Planning Research",
   "evidence_reuse_checker": "Checking Reusable Evidence",
-  "rag_executor": "Retrieving Evidence",
   "evidence_checker": "Checking Evidence",
-  "retrieve_again": "Retrieving Additional Evidence",
+  "research_task_worker": "Researching Financial Evidence",
+  "fan_in_gate": "Aggregating Research Results",
   "answer_regenerator": "Regenerating Answer",
   "calculator": "Calculating Result",
   "report_writer": "Writing Report",
@@ -80,6 +115,32 @@ def format_step_output(
   """
   將 LangGraph raw state 轉換成一般使用者看的內容
   """
+
+  if node_name == "research_task_worker":
+
+    task_results = update.get(
+      "task_results",
+      [],
+    )
+
+    lines = []
+
+    for task in task_results:
+
+      lines.append(
+        "\n".join(
+          [
+            f"Task: {task.get('task_id')}",
+            f"Company: {task.get('company')}",
+            f"Period: {task.get('period')}",
+            f"Sufficient: {task.get('sufficient')}",
+            f"Failure: {task.get('failure_type')}",
+            f"Retry count: {task.get('retrieval_count')}",
+          ]
+        )
+      )
+
+    return "\n\n".join(lines)
 
   if node_name == "contextualize_question":
     return (
@@ -175,6 +236,15 @@ def format_step_output(
 
     return "\n".join(lines)
 
+  if node_name == "fan_in_gate":
+
+    return (
+      f"All tasks sufficient: "
+      f"{update.get('sufficient')}\n\n"
+      f"Failure type: "
+      f"{update.get('failure_type')}"
+    )
+  
   if node_name == "evidence_checker":
     return (
       f"Sufficient: {update.get('sufficient')}\n\n"
@@ -243,6 +313,7 @@ def format_step_output(
 
 @cl.on_chat_start
 async def on_chat_start():
+  cl.user_session.set("previous_validated_evidence", [])
 
   cl.user_session.set(
      "chat_history",
@@ -259,6 +330,8 @@ async def on_chat_start():
 
 @cl.on_message
 async def main(message: cl.Message):
+  # 避免背景寫入尚未完成就開始長時間推論。
+  await history.save_step(message.to_dict())
 
   chat_history = cl.user_session.get(
     "chat_history"
@@ -286,93 +359,55 @@ async def main(message: cl.Message):
   parent_step.output = "Running..."
   await parent_step.send()
 
-  """
-  紀錄目前正在執行中的 Chainlit Step。
-
-  key:
-    LangGraph event 的 run_id
-
-  value:
-    對應的 Chainlit Step
-  """
-  active_steps = {}
-
-  async for event in agent_graph.astream_events(
+  async for mode, chunk in agent_graph.astream(
     initial_state,
-    version="v2",
-    include_names=list(STEP_NAMES.keys())
+    stream_mode=["updates", "values"]
   ):
+    
+    # 取得 reducer 合併後的 State
+    if mode == "values":
+      final_state = chunk
+      continue
 
-    event_type = event["event"]
-    node_name = event["name"]
-    run_id = event["run_id"]
+    if mode != "updates":
+      continue
 
-    """
-    Node 開始執行
-    """
-    if event_type == 'on_chain_start':
+    # 每次 updates 可包含一個或多個 Node
+    for node_name, update in chunk.items():
 
-      step_name = STEP_NAMES.get(
-        node_name,
-        node_name,
-      )
+      if node_name not in STEP_NAMES:
+        continue
+
+      if not isinstance(update, dict):
+        continue
 
       step = cl.Step(
-        name=step_name,
+        name=STEP_NAMES[node_name],
         type="tool",
         parent_id=parent_step.id,
         default_open=False,
       )
 
       step.input = node_name
-      step.output = "Running..."
-
-      await step.send()
-
-      active_steps[run_id] = step
-      continue
-
-    """
-    Node 執行完成
-    """
-    if event_type == 'on_chain_end':
-
-      update = event.get(
-        "data",
-        {}
-      ).get(
-        "output",
-        {}
-      )
-
-      if not isinstance(update, dict):
-        continue
-
-      final_state.update(update)
-
-      step = active_steps.pop(
-        run_id,
-        None,
-      )
-
-      if step is None:
-        continue
 
       step.output = format_step_output(
         node_name=node_name,
         update=update,
       )
 
-      await step.update()
+      await step.send()
 
   parent_step.output = "Research process completed."
   await parent_step.update()
 
   final_answer = final_state["final_answer"]
 
-  await cl.Message(
-    content=final_answer,
-  ).send()
+  verified = final_state.get("evidence", []) if final_state.get("sufficient") is True and final_answer else []
+  reply = cl.Message(content=final_answer, created_at=utc_now())
+  # 同一交易寫入答案與本輪證據，重新整理後即可續問。
+  await history.save_step(reply.to_dict(), verified)
+  reply.persisted = True
+  await reply.send()
 
   chat_history.append({
     "role": "user",
@@ -389,12 +424,7 @@ async def main(message: cl.Message):
     chat_history
   )
 
-  # 1. 這一輪剛取得，而且通過驗證 or 2. 這一輪沒有 retrieval ，是 reuse
-  if final_state.get("sufficient") is True or final_state.get("reuse_evidence") is True:
-    cl.user_session.set(
-      "previous_validated_evidence",
-      final_state.get("evidence", [])
-    )
+  cl.user_session.set("previous_validated_evidence", verified)
 
 
 @cl.on_stop

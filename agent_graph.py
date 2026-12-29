@@ -17,6 +17,13 @@ from agent_node import (
   failure_report_writer,
 )
 
+from fanout_nodes import (
+  dispatch_research_tasks,
+  research_task_worker,
+  fan_in_gate,
+  route_after_fan_in,
+)
+
 
 MAX_REGENERATION_ATTEMPTS = 2
 MAX_RETRIEVAL_ATTEMPTS = 2
@@ -55,16 +62,46 @@ def route_after_evidence_check(
 
   return next_action
 
-def router_after_evidence_reuse_check(
+def route_after_global_evidence_check(
   state: FinancialResearchState,
-)-> str:
-  reuse_evidence = state.get('reuse_evidence')
+) -> str:
+  """
+  全域 Evidence Checker 完成後的路由。
 
-  if reuse_evidence is True:
-    return "reuse"
+  proceed:
+    證據驗證通過。
 
-  return "retrieve"
+  regenerate_answer:
+    財務數值與證據不一致，
+    使用現有 Evidence 重新產生答案。
 
+  stop:
+    無法修正，或達到重試上限。
+  """
+
+  next_action = state.get(
+    "next_action",
+    "stop",
+  )
+
+  if (
+    state.get("sufficient", False)
+    and next_action == "proceed"
+  ):
+    return "proceed"
+
+  if next_action == "regenerate_answer":
+    regeneration_count = state.get(
+      "regeneration_count",
+      0,
+    )
+
+    if regeneration_count >= MAX_REGENERATION_ATTEMPTS:
+      return "stop"
+
+    return "regenerate_answer"
+  
+  return "stop"
 
 def build_agent_graph():
   graph = StateGraph(
@@ -75,7 +112,9 @@ def build_agent_graph():
   graph.add_node("intent_router", intent_router)
   graph.add_node("research_planner", research_planner)
   graph.add_node("evidence_reuse_checker", evidence_reuse_checker)
-  graph.add_node("rag_executor", rag_executor)
+  graph.add_node("research_task_worker", research_task_worker)
+  graph.add_node("fan_in_gate", fan_in_gate)
+
   graph.add_node("evidence_checker", evidence_checker)
   graph.add_node("answer_regenerator", answer_regenerator)
   graph.add_node("retrieve_again", retrieve_again)
@@ -85,19 +124,30 @@ def build_agent_graph():
 
   # 定義執行流程
   graph.add_edge(START, "contextualize_question")
-  graph.add_edge("contextualize_question", "intent_router")
+  # 已有完整的兩筆驗證資料時，簡短的計算追問不需要重新檢索。
+  graph.add_conditional_edges(
+    "contextualize_question",
+    lambda state: "calculator" if state.get("reuse_evidence") else "intent_router",
+    ["calculator", "intent_router"],
+  )
   graph.add_edge("intent_router", "research_planner")
   graph.add_edge("research_planner", "evidence_reuse_checker")
-  graph.add_edge("rag_executor", "evidence_checker")
+  graph.add_edge("research_task_worker", "fan_in_gate")
+  graph.add_conditional_edges(
+    "fan_in_gate",
+    route_after_fan_in,
+    {
+      "proceed": "evidence_checker",
+      "stop": "failure_report_writer"
+    }
+  )
 
   # Evidence conditional routing
   graph.add_conditional_edges(
     "evidence_checker",
-    route_after_evidence_check,
+    route_after_global_evidence_check,
     {
       "proceed": "calculator",
-      "retrieve_again": "retrieve_again",
-
       "regenerate_answer": "answer_regenerator",
 
       # regeneration 超過次數限制
@@ -107,11 +157,7 @@ def build_agent_graph():
 
   graph.add_conditional_edges(
     "evidence_reuse_checker",
-    router_after_evidence_reuse_check,
-    {
-      "reuse": "calculator",
-      "retrieve": "rag_executor"
-    }
+    dispatch_research_tasks,
   )
 
   """
@@ -119,8 +165,6 @@ def build_agent_graph():
   必須重新接受 Evidence checker 驗證
   """
   graph.add_edge("answer_regenerator", "evidence_checker")
-
-  graph.add_edge("retrieve_again", "evidence_checker")
 
   graph.add_edge("calculator", "report_writer")
 

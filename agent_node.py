@@ -3,14 +3,23 @@ from typing import Literal
 from pydantic import BaseModel
 from openai import OpenAI
 from decimal import Decimal, getcontext
+from financial_calculator import (
+  FINANCIAL_NUMBER_PATTERN, calculate, detect, growth_period, render,
+  normalize_financial_value_to_million, ordered_ids,
+)
 
-from agent_state import FinancialResearchState
+from financial_facts import direct_fact_answer, extract_fact
+from agent_state import (
+  FinancialResearchState,
+  ResearchTaskState,
+)
+
 from myrag_module import FinancialRAGService
 from entity_normalizer import StockEntityNormalizer
 import re
 import asyncio
 
-FINANCIAL_NUMBER_PATTERN = r"\d+(?:,\d{3})*(?:\.\d+)?"
+
 
 client = OpenAI(
   base_url="http://localhost:1234/v1",
@@ -57,6 +66,15 @@ class RouterResult(BaseModel):
   periods: list[str]
   confidence: float
 
+# 只有不帶新公司、期間或指標的短追問才可直接沿用前一輪證據。
+SHORT_CALC = re.compile(
+  r"(?:那麼|那|請問)?(?:這兩期|兩者|兩期|全部)?的?"
+  r"(?:成長率|增長率|差額|相差|差|加總|合計|加起來|總和|平均值?|年複合成長率|CAGR|"
+  r"毛利率|營益率|營業利益率|比率|占比|佔比|差幾個百分點|相差多少個百分點)"
+  r"(?:是|為)?(?:多少|呢)?[？?。]?", re.I,
+)
+
+
 def contextualize_question(
   state: FinancialResearchState,
 ) -> dict:
@@ -70,6 +88,20 @@ def contextualize_question(
   第一輪沒有對話歷史，
   不需要浪費一次 LLM
   """
+  prior = state.get("previous_validated_evidence") or []
+  short = SHORT_CALC.fullmatch(question.strip())
+  aggregate = detect(question) in {"sum", "average"} and "兩" not in question
+  # 明確指名兩家舊公司且沒有新期間或指標時，按問句方向重用。
+  if len(prior) == 2 and detect(question) in {"ratio", "percentage_of_total"}:
+    companies = {e.get("company") for e in prior}
+    if len(companies) == 2 and all(companies):
+      names = "(?:" + "|".join(map(re.escape, companies)) + ")"
+      match = re.fullmatch(rf"那?({names})(?:是|占|佔)({names})的?(?:幾倍|多少倍|百分之多少|多少|幾%)[？?]?", question)
+      short = match and match[1] != match[2]
+  if chat_history and short and (len(prior) == 2 or (aggregate and len(prior) > 2)):
+    labels = [" ".join(str(e.get(k) or "") for k in ("company", "period", "topic")) for e in prior]
+    return {"standalone_question": "、".join(labels) + "：" + question,
+            "reuse_evidence": True, "evidence": prior, "sufficient": True}
   if not chat_history:
     return {
       "standalone_question": question
@@ -311,76 +343,56 @@ class ReportResult(BaseModel):
   """
   final_answer: str
 
-class CalculationOperand(BaseModel):
-  label: str
-  value: float
-  unit: Literal[
-    "million",
-    "billion",
-    "百萬",
-    "億"
-  ]
-
 class CalculationPlan(BaseModel):
   calculation_required: bool
-
-  operation: Literal[
-    "none",
-    "difference",
-  ]
-
-  operands: list[CalculationOperand]
+  operation: Literal["none", "difference"]
+  evidence_ids: list[str]
 
 
-def normalize_financial_value_to_million(
-  value: float | Decimal,
-  unit: str,
-) -> Decimal:
 
-  value_decimal = Decimal(str(value))
-  normalized_unit = unit.strip().lower()
 
-  if normalized_unit in {"million", "百萬"}:
-    return value_decimal
-
-  if normalized_unit == 'billion':
-    return value_decimal * Decimal('1000')
-
-  if normalized_unit == "億":
-    return value_decimal * Decimal('100')
-
-  raise ValueError(
-    f"Unsupported financial unit: {unit}"
-  )
 
 def calculator(
   state: FinancialResearchState,
 ) -> dict:
-  """
-  根據已驗證的 evidence，
-  判斷使用者問題是否需要進行 deterministic calculation。
-
-  MVP 第一版只支援:
-  - difference
-
-  LLM 只負責:
-  - 判斷是否需要計算
-  - 找出 operands
-  
-  Python 負責:
-  - 單位正規化
-  - 實際數學計算
-
-  """
-
+  """讓模型只選證據，金額由財報原文取得並核對答案。"""
   question = state["standalone_question"]
-  evidence = state["evidence"]
+  evidence = {
+    f"E{i}": {"evidence_id": f"E{i}", **{key: item.get(key) for key in
+               ("task_id", "company", "period", "topic", "answer")}}
+    for i, item in enumerate(state["evidence"], 1)
+  }
+
+  # 已明確指定運算時由程式選公式；不把檢索順序當作分子、分母順序。
+  raw = state.get("question") or question
+  operation = detect(raw) or detect(question)  # 追問優先，避免把上一輪的指標當成本輪運算。
+  for item, original in zip(evidence.values(), state["evidence"]):
+    item["company_key"] = normalize_company_for_reuse(item["company"])
+    # 重新核對本輪檢索內容，不能信任前一輪或重新生成答案留下的快取。
+    if "retrieved_contexts" in original or "metadata" in original:
+      item["financial_fact"] = extract_fact(original, item["company_key"])
+  if operation in {"gross_margin", "operating_margin"} and len(evidence) == 1:
+    # 使用者只查詢已揭露的利潤率時，直接保留原始百分比，不拿它再除一次。
+    item = next(iter(evidence.values()))
+    if detect(item.get("topic") or "") == operation and re.search(r"[％%]", item.get("answer") or ""):
+      return {"calculation_required": False, "calculation_results": [], "calculation_error": ""}
+  if operation and operation != "difference":
+    ids = ordered_ids(operation, evidence, raw if state.get("reuse_evidence") else question)
+    if ids is None:
+      return {"calculation_required": True, "calculation_results": [],
+              "calculation_error": "請指定計算方向，例如「聯發科營收占台積電營收的百分之多少？」"}
+    return calculate(operation, evidence, ids, raw + " " + question)
 
   system_prompt = """
   You are a calculation planner for a financial research system.
 
-  Determine whether the user's question requires a supported
-  numerical calculation using ONLY the supplied validated evidence.
+  Decide calculation_required from the user's question alone.
+  If the user asks for a numerical gap (including "what is the
+  difference in revenue"), set calculation_required=true and
+  operation="difference". The gap need not appear in the evidence:
+  the calculator will compute it. Select two distinct evidence_ids
+  (e.g. ["E1", "E2"]) for the requested companies, periods and metric.
+  If evidence is missing, select only available IDs. Never output values.
 
   Currently supported operation:
   - difference
@@ -408,14 +420,10 @@ def calculator(
   1. A comparison does not automatically require arithmetic.
   2. Use only the supplied validated evidence.
   3. Do not use outside knowledge or invent financial values.
-  4. Preserve each operand's value and unit exactly as stated
-    in the evidence.
-  5. Do not perform the arithmetic yourself.
-  6. For difference, return exactly two operands.
-  7. If no supported calculation is required, return:
-    - calculation_required=false
-    - operation="none"
-    - operands=[]
+  4. Only copy evidence_ids from the supplied keys, never task_id.
+  5. Do not perform arithmetic.
+  6. When no calculation is required, return calculation_required=false,
+     operation="none", evidence_ids=[].
   """
 
   user_prompt = f"""
@@ -423,7 +431,7 @@ def calculator(
   {question}
 
   Validated evidence:
-  {evidence}
+  {[{k: v for k, v in item.items() if k != 'financial_fact'} for item in evidence.values()]}
 
   Determine whether a supported calculation is required.
   """
@@ -456,78 +464,17 @@ def calculator(
     plan.model_dump(),
   ) # debug
 
-  # 不需要計算
+  output = {"calculation_required": plan.calculation_required,
+            "calculation_results": [], "calculation_error": ""}
   if not plan.calculation_required:
-    return {
-      "calculation_required": False,
-      "calculation_results": []
-    }
+    # 已明確要求差額，模型漏判時也不能讓報告節點自行心算。
+    if operation == "difference":
+      return calculate(operation, evidence, list(evidence), question)
+    return output
 
-  if plan.operation == 'difference':
-
-    if len(plan.operands) != 2:
-      print(
-        "[Calculator] SKIP:"
-        "difference requires exactly two operands, "
-        f"but received {len(plan.operands)}."
-      )
-      return {
-        "calculation_required": False,
-        "calculation_results": []
-      }
-
-    operand_a = plan.operands[0]
-    operand_b = plan.operands[1]
-
-    value_a  = normalize_financial_value_to_million(
-      operand_a.value,
-      operand_a.unit,
-    )
-
-    value_b = normalize_financial_value_to_million(
-      operand_b.value,
-      operand_b.unit,
-    )
-
-    difference = abs(
-      value_a - value_b
-    )
-
-    result =  {
-      "operation": "difference",
-      "operand_a": {
-        "label": operand_a.label,
-        "value": operand_a.value,
-        "unit": operand_a.unit,
-        "normalized_value": value_a,
-        "normalized_unit": "million",
-      },
-
-      "operand_b": {
-        "label": operand_b.label,
-        "value": operand_b.value,
-        "unit": operand_b.unit,
-        "normalized_value": value_b,
-        "normalized_unit": "million",
-      },
-      "result": difference,
-      "unit": "million"
-    }
-
-    print(
-      "[Calculator] difference:",
-      result,
-    )
-
-    return {
-      "calculation_required": True,
-      "calculation_results": [result],
-    }
-
-  return {
-    "calculation_required": False,
-    "calculation_results": [],
-  }
+  if plan.operation != "difference":
+    return output
+  return calculate(plan.operation, evidence, plan.evidence_ids, question)
 
 class ContextualizedQuestion(BaseModel):
   standalone_question: str
@@ -572,6 +519,14 @@ def research_planner(state):
   9. For company comparisons, retrieve evidence for each company separately.
   10. Do not create a separate comparison task. Comparison will be performed later by the report writer.
   11. Keep the plan as small as possible while still answering the research goal.
+  12. For growth rates, retrieve the underlying monetary metric separately
+      for the base and current periods, including CAGR. Do not look up the computed rate.
+  13. For sums, averages, ratios and shares, make one task per requested
+      input amount with an explicit currency. Never retrieve a computed total.
+  14. Gross margin requires gross profit and revenue in separate tasks;
+      operating margin requires operating income and revenue. Use the same
+      period and company. For percentage-point differences instead retrieve
+      each requested percentage separately, preserving the % sign.
   """
 
   user_prompt = f"""
@@ -849,6 +804,37 @@ def get_retrieval_top_k(
     MAX_TOP_K,
   )
 
+def comparative_revenue(task: dict):
+  """當期文件未建索引時，只採用同公司後續報告明列的比較期營收。"""
+  period = growth_period(task.get("period"))
+  ticker = normalize_company_for_reuse(task.get("company"))
+  if not period or not period[1] or not ticker or task.get("topic", "").lower() not in {"營收", "淨營收", "revenue", "net revenue"}:
+    return None
+  year, quarter = period
+  label = f"{quarter}Q{year % 100:02d}"
+  rows = rag_service.collection.get(
+    where={"$and": [{"ticker": ticker.split(".")[0]}, {"year": {"$in": [year, year+1]}}]},
+    where_document={"$contains": label}, include=["documents", "metadatas"],
+  )
+  # 僅接受同一句 Net revenue 的 from 金額及緊鄰的季度，不能拿主期金額代替。
+  pattern = re.compile(
+    rf"\bNet revenue was NT\$[\d,.]+ (?:billion|million)\b[^\n;]{{0,200}}?"
+    rf"\bfrom (NT\${FINANCIAL_NUMBER_PATTERN} (?:billion|million)) in {label}\b", re.I,
+  )
+  found = {}
+  for doc, meta in zip(rows["documents"], rows["metadatas"]):
+    report = growth_period(f"{meta['year']}{meta['quarter']}")
+    if not report or report <= period:
+      continue
+    for match in pattern.finditer(doc):
+      if not re.search(r"[.!?]\s", match.group()):
+        found[match[1]] = (match.group(), meta)
+  if len(found) != 1:
+    return None
+  amount, (quote, meta) = found.popitem()
+  return f"{task['company']} {task['period']} 營收為 {amount}。", quote, meta
+
+
 async def execute_research_task(
   task: dict,
   top_k: int,
@@ -888,6 +874,12 @@ async def execute_research_task(
       for metadata in metadatas
     ]
 
+    if not context_list:
+      comparison = await asyncio.to_thread(comparative_revenue, task)
+      if comparison:
+        answer, quote, meta = comparison
+        context_list, metadata_list = [quote], [meta]
+
     sources = build_sources(
       metadata_list
     )
@@ -911,6 +903,296 @@ async def execute_research_task(
 
     return task_evidence.model_dump()
 
+async def retrieve_task(
+  state: ResearchTaskState,
+) -> dict:
+  """
+  執行單一 ResearchTask 的 Retrieval
+  
+  這個 node 專門給 fan-out 後的單一 research branch 使用。
+
+  retrieval_count 是這個 branch 自己的 retry count。
+  """
+
+  task = state['task']
+
+  retrieval_count = state.get(
+    "retrieval_count",
+    0
+  )
+
+  top_k = get_retrieval_top_k(
+    retrieval_count
+  )
+
+  print(
+    "[Task Retrieval]",
+    task['task_id'],
+    f"attempt={retrieval_count + 1}",
+    f"top_k={top_k}",
+  )
+
+  task_evidence = await execute_research_task(
+    task=task,
+    top_k=top_k,
+  )
+
+  return {
+    "task_evidence": task_evidence,
+  }
+
+
+def has_financial_numeric_answer(
+    answer: str,
+) -> bool:
+  """
+  初步檢查答案是否包含財務數值。
+
+  移除常見的年度、季度標記，避免把 2025Q4
+  誤認為實際的財務數值。
+
+  此函式只檢查數值是否存在，
+  不負責判斷數值正確性。
+  """
+
+  cleaned = re.sub(
+      r"\b(?:19|20)\d{2}\s*Q[1-4]\b",
+      " ",
+      answer,
+      flags=re.IGNORECASE,
+  )
+
+  cleaned = re.sub(
+      r"\b(?:19|20)\d{2}\b",
+      " ",
+      cleaned,
+  )
+
+  cleaned = re.sub(
+      r"(?:19|20)\d{2}\s*年\s*第?[一二三四1234]\s*季",
+      " ",
+      cleaned,
+  )
+
+  numbers = re.findall(
+      r"(?<!\w)(?:\d{1,3}(?:,\d{3})+|\d+\.\d+|\d+)(?!\w)",
+      cleaned,
+  )
+
+  return bool(numbers)
+
+def task_evidence_checker(
+  state: ResearchTaskState,    
+) -> dict:
+  """
+  檢查單一 ResearchTask 的 retrieval 結果。
+
+  注意:
+  這裡只判斷[這個 ResearchTask 自己]，
+  不檢查整份 research_plan。
+  """
+  task = state['task']
+
+  task_evidence = state.get(
+    "task_evidence"
+  )
+
+  # 完全沒有 evidence
+  if not task_evidence:
+    return {
+      "sufficient": False,
+      "failure_type": "missing_evidence",
+      "next_action": "retrieve_again",
+    }
+
+  retrieved_contexts = task_evidence.get(
+    "retrieved_contexts",
+    []
+  )
+
+  # 有 Evidence object, 但沒有實際 retrieved contexts
+  if not retrieved_contexts:
+    return {
+      "sufficient": False,
+      "failure_type": "missing_evidence",
+      "next_action": "retrieve_again"
+    }
+
+  # ---------------------------------------
+  # Deterministic Answer Completeness Check
+  # ---------------------------------------
+  numeric_topics = {
+    "營收",
+    "淨營收",
+    "毛利率",
+    "營業利益",
+    "EPS",
+    "每股盈餘",
+    "資本支出",
+  }
+
+  topic = str(task.get("topic", "")).strip()
+
+  answer = str(
+    task_evidence.get("answer", "")
+  ).strip()
+
+  if topic in numeric_topics:
+
+    if not has_financial_numeric_answer(answer):
+
+      print(
+        "[Task Evidence Check] REJECT:",
+        f"task={task.get('task_id')}",
+        "Numeric answer is missing.",
+      )
+
+      return {
+        "sufficient": False,
+        "failure_type": "weak_evidence",
+        "next_action": "retrieve_again",
+      }
+
+  system_prompt = """
+  You are an evidence checker for ONE research task
+  in a financial-report RAG system.
+
+  Your job is NOT to answer the user's question.
+
+  Determine whether the supplied evidence is sufficient
+  to support this single research task.
+
+  Use ONLY the supplied task and evidence.
+
+  Rules:
+
+  1. Check only this research task.
+  2. Do not evaluate other companies or tasks.
+  3. Do not use outside knowledge.
+  4. Do not invent financial facts.
+  5. The evidence must contain retrieved contexts
+     relevant to the requested:
+     - company
+     - period
+     - financial topic
+  6. The generated answer must be supported by
+     the retrieved contexts.
+  7. If the requried information is absent,
+     report it as missing_topics.
+  8. If information exists but is ambiguous,
+     irrelevant, incomplete, or poorly supported,
+     report it as weak_evidence.
+  9. Set sufficient=true only when this single task
+     has adequate evidence.
+  10. Distinguish between retrieved source evidence
+      and the generated answer.
+  11. If the retrieved contexts contain the requested
+      financial information, but the generated answer
+      incorrectly states that the information is
+      unavailable or undisclosed, set sufficient=false.
+  12. In that case, classify the issue as weak_evidence,
+      not missing_topics, because the requested
+      information exists in the retrieved contexts.
+  13. Do not set sufficient=true merely because
+      the retrieved contexts contain relevant data.
+      The generated answer must also correctly
+      represent the requested financial information.
+"""
+
+  user_prompt = f"""
+  Research task:
+  {task}
+
+  Retrieved evidence:
+  {task_evidence}
+
+  Determine whether the evidence is sufficient
+  for this single research task.
+  """
+
+  completion = client.chat.completions.parse(
+    model=MODEL_NAME,
+    messages=[
+      {
+        "role": "system",
+        "content": system_prompt,
+      },
+      {
+        "role": "user",
+        "content": user_prompt,
+      }
+    ],
+    response_format=EvidenceCheckResult,
+    temperature=0,
+  )
+
+  check_result = completion.choices[0].message.parsed
+
+  if check_result is None:
+    raise ValueError(
+      "task_evidence_checker failed"
+      "to generate EvidenceCheckResult"
+    )
+
+  if check_result.sufficient:
+    return {
+      "sufficient": True,
+      "failure_type": "none",
+      "next_action": "proceed",
+    }
+
+  if check_result.missing_topics:
+    failure_type = "missing_evidence"
+
+  else:
+    failure_type = "weak_evidence"
+
+  return {
+    "sufficient": False,
+    "failure_type": failure_type,
+    "next_action": "retrieve_again"
+  }
+
+
+def finalize_task_evidence(
+  state: ResearchTaskState,
+) -> dict:
+  """
+  單一 ResearchTask 已通過驗證後，
+  將最終 evidence 輸出給 parent graph fan-in。
+  
+  """
+
+  task_evidence = state["task_evidence"]
+  ticker = normalize_company_for_reuse(task_evidence.get("company"))
+  fact = extract_fact(task_evidence, ticker)
+  return {"evidence": [{**task_evidence, "financial_fact": fact}]}
+
+def prepare_task_retry(
+  state: ResearchTaskState,
+) -> dict:
+  """
+  增加目前 ResearchTask 自己的 retry counter。
+  """
+
+  retrieval_count = state.get(
+    "retrieval_count",
+    0,
+  )
+
+  next_count = retrieval_count + 1
+
+  print(
+    "[Task Retry]",
+    f"{retrieval_count} -> {next_count}"
+  ) # debug
+
+  
+
+  return {
+    "retrieval_count": next_count,
+  }
+  
 
 async def rag_executor(state: FinancialResearchState):
   """
@@ -1254,6 +1536,8 @@ def evidence_checker(state: FinancialResearchState) -> dict:
   Your job is to determine whether the retrieved evidence is sufficient
   to answer the original research question.
 
+  For derived calculations, check all requested inputs, not the final
+  computed value. Percentages are inputs for percentage-point differences.
   Evaluate ONLY the supplied research plan and retrieved evidence.
   Do not use outside knowledge.
   Do not invent financial facts.
@@ -1412,7 +1696,6 @@ def answer_regenerator(state: FinancialResearchState) -> dict:
 
     # 這筆 Evidence 沒問題，不需要浪費 LLM call
     if not issues:
-      regenerated_evidence.append(item)
       continue
 
     system_prompt = """
@@ -1495,6 +1778,7 @@ def answer_regenerator(state: FinancialResearchState) -> dict:
     """
     updated_item = item.copy()
     updated_item["answer"] = result.answer
+    updated_item["financial_fact"] = extract_fact(updated_item, normalize_company_for_reuse(updated_item.get("company")))
 
     regenerated_evidence.append(updated_item)
 
@@ -1509,30 +1793,137 @@ def answer_regenerator(state: FinancialResearchState) -> dict:
 
 
 def failure_report_writer(state: FinancialResearchState) -> dict:
+  """
+  整理失敗原因，產生可供使用者理解的報告。
 
-  failure_type = state["failure_type"]
+  優先處理 Task-level Failure，
+  否則依照 Global Evidence Checker 的
+  failure_type 產生報告。
+  """
 
-  if failure_type == 'answer_not_supported':
+  failure_type = state.get(
+    "failure_type",
+    "none",
+  )
+
+  task_results = state.get(
+    "task_results",
+    [],
+  )
+
+  # 找出 Task-level 失敗的任務
+  failed_tasks = [
+    item
+    for item in task_results
+    if not item.get("sufficient", False)
+  ]
+
+  # 找出已成功的任務
+  successful_tasks = [
+    item
+    for item in task_results
+    if item.get("sufficient", False)
+  ]
+
+  # ------------------------
+  # Case A: Task-level Failure
+  # ----------------------------
+
+  if failed_tasks:
+    lines = [
+      "本次研究未能取得全部必要的財報證據，"
+      "因此不提供完整的財務比較結論。",
+      "",
+    ]
+
+    if successful_tasks:
+      lines.append("已完成的研究任務:")
+
+      for task in successful_tasks:
+        company = task.get("company") or task["task_id"]
+        period = task.get("period") or ""
+
+        lines.append(
+          f"- {company} {period}: 證據檢查通過"
+        )
+
+      lines.append("")
+
+    lines.append("未完成的研究任務:")
+
+    for task in failed_tasks:
+      company = task.get("company") or task["task_id"]
+      period = task.get("period") or ""
+      topic = task.get("topic") or ""
+
+      retry_count = task.get(
+        "retrieval_count",
+        0,
+      )
+
+      task_failure = task.get(
+        "failure_type",
+        "missing_evidence",
+      )
+
+      if task_failure == "missing_evidence":
+        reason = "缺少必要的財報證據"
+
+      elif task_failure == "weak_evidence":
+        reason = "取得的證據品質不足"
+
+      else:
+        reason = "研究任務未通過驗證"
+
+      lines.append(
+        f"- {company} {period} {topic}: "
+        f"{reason}; "
+        f"已重試 {retry_count} 次"
+      )
+
+    return {
+      "final_answer": "\n".join(lines),
+    }
+
+  # -----------------------------------
+  # Case B: Global Validation Failure
+  # -----------------------------------
+  if failure_type == "answer_not_supported":
+
     final_answer = (
-      "目前產生的財務數值無法通過證據一致性驗證"
-      "且已達到自動修正次數上限，因此本次不提供未經驗證的財務結論。"
+      "目前產生的財務數值無法通過"
+      "原始證據一致性驗證，"
+      "因此不提供未經驗證的財務結論。"
     )
 
-  elif failure_type == 'missing_evidence':
-    final_answer = (
-      "目前找到的資料不足以完整回答這個問題，"
-      "且已達到重新檢索次數上限"
+  elif failure_type == "missing_evidence":
+    missing_information = state.get(
+      "missing_information",
+      []
     )
 
-  elif failure_type == 'weak_evidence':
     final_answer = (
-      "目前取得的證據不足以可靠支持完整結論，"
-      "且已達到重新檢索次數上限。"
+      "目前取得的資料不足以完整回答問題。"
     )
 
-  else: 
+    if missing_information:
+      final_answer += (
+        "\n缺少的資訊:\n - "
+        + "\n - ".join(missing_information)
+      )
+
+  elif failure_type == "weak_evidence":
+
     final_answer = (
-      "本次研究流程無法產生通過驗證的最終回答。"
+      "目前取得的證據不足以可靠支持"
+      "完整的財務結論。"
+    )
+
+  else:
+
+    final_answer = (
+      "本次研究流程無法產生"
+      "通過驗證的最終回答。"
     )
 
   return {
@@ -1559,6 +1950,28 @@ def report_writer(state: FinancialResearchState) -> dict:
     []
   )
 
+  # 直接輸出已驗證算式，避免報告模型改動數字與單位。
+  if calculation_results:
+    return {"final_answer": render(calculation_results[0])}
+
+  # 缺少必要的計算結果時，不讓模型自行補算未驗證的數字。
+  if state.get("calculation_required") and not calculation_results:
+    return {"final_answer": state.get("calculation_error") or "目前無法確認差額，因為計算器未取得有效的計算結果。"}
+
+  # 限定單一數值查詢；比較、原因分析與計算保留原有路由。
+  if (len(evidence) == 1 and state.get("intent") == "single_company"
+      and len(state.get("periods", [])) <= 1 and len(state.get("companies", [])) <= 1
+      and re.search(r"多少|幾元|為何值|how much|what (?:is|was)", question, re.I)
+      and not re.search(r"比較|原因|分析|成長|增減|年增|季增|差額|變化|why|growth|change", question, re.I)):
+    item = evidence[0]
+    ticker = normalize_company_for_reuse(item.get("company"))
+    if ((state.get("companies") and normalize_company_for_reuse(state["companies"][0]) != ticker)
+        or (state.get("periods") and state["periods"][0] != item.get("period"))):
+      return {"final_answer": "檢索證據與指定公司或期間不一致，無法核對數值。"}
+    answer = direct_fact_answer(item, ticker)
+    if answer is not None:
+      return {"final_answer": answer}
+
   system_prompt = """
   You are a financial research report writer for a RAG system.
 
@@ -1571,14 +1984,26 @@ def report_writer(state: FinancialResearchState) -> dict:
   2. Do not use outside knowledge.
   3. Do not invent financial facts.
   4. Every financial number must be supported by the evidence.
-  5. Preserve the financial units used by the evidence whenever possible.
+  5. Financial unit consistency:
+     - Preserve the numerical values and units
+       from the validated evidence.
+     - When calculation results are provided,
+       use their values and units exactly.
+     - "million" means 百萬.
+     - "billion" means 十億.
+     - Never translate "million" as 十億.
+     - Never translate "billion" as 百萬.
+     - Never change a financial unit without
+       correctly converting the numerical value.
+     - If uncertain, preserve the original
+       English unit.
   6. Make sure company names and reporting periods are correct.
   7. If the question compares multiple companies, perform the
      comparison using the evidence for each company.
   8. For comparison questions, do not merely list the values.
      Explicitly state which company has the higher value.
-  9. Do not independently perform financial calculations
-     when a calculation result is supplied.
+  9. Never perform arithmetic yourself. If no calculation result is
+     supplied, do not report a numerical difference.
   10. When calculation results are supplied,
       use those results as the authoritative calcualted values.
   11. Do not change or recompute supplied calculation results.
