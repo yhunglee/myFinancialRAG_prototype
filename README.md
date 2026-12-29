@@ -1,5 +1,11 @@
 # Financial Report RAG Prototype for Taiwan and U.S. Equities
 
+## Financial corpus / 金融研究資料庫
+
+Run `python filing_store.py` from the repo in py313 with the multilingual MiniLM model cached, or pass a trusted JSON manifest path. SQLite stores revisions; Chroma stores normalized vectors. This isolated research index does not replace the existing chat index. Text PDFs only; verify complex tables separately.
+
+在專案根目錄執行 `python filing_store.py` 匯入內附三份 PDF；`python filing_store.py .financial_data/manifest.json` 匯入其他資料。清單為 JSON 陣列，每筆含 `ticker`（字串）、`period`（2025Q4）、`kind`（earnings/transcript/slides/filing）、`language`（en/zh）、`url`、`path`（專案內）及 `published`（YYYY-MM-DD 或 null，未知日期不供歷史查詢）。每公司、季度、種類、語言代表一個版本序列。清單需先核對來源與日期，僅匯入可信 PDF。解析文字與換行，不保證還原所有表格或掃描頁。失敗記在 SQLite failures，修復後重跑。`.financial_data/` 不進 Git，仍可能被雲端同步；此庫非對話庫。
+
 ## Quick start / Windows 一鍵啟動與資料庫設定
 
 On Windows, double-click **`start_chainlit.bat`**. It activates `py313`, initializes SQLite when needed and starts Chainlit on loopback. The first launch prompts for the `local` account password. This is a login password, not database encryption.

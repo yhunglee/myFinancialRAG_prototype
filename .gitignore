@@ -9,3 +9,4 @@ chroma_db/*
 .files/
 *.db
 *.db-*
+.financial_data/
