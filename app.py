@@ -3,7 +3,40 @@ from __future__ import annotations
 """
 Chainlit 的主要檔案
 """
+import asyncio
+import os
+
 import chainlit as cl
+from chainlit.utils import utc_now
+from chat_history import History, restore_turns
+
+history = History()
+os.environ["CHAINLIT_AUTH_SECRET"] = history.profile()["secret"]
+
+
+@cl.data_layer
+def data_layer():
+  return history
+
+
+@cl.password_auth_callback
+async def login(username: str, password: str):
+  if await asyncio.to_thread(history.authenticate, username, password):
+    return cl.User(identifier="local")
+  return None
+
+
+@cl.on_chat_resume
+async def resume(thread):
+  cl.user_session.set("chat_history", restore_turns(thread))
+  # 證據只從伺服器端讀取，避免把整份檢索文件暴露在 UI 的 metadata。
+  last = next((s for s in reversed(thread["steps"])
+               if s["type"] in ("user_message", "assistant_message")), None)
+  evidence = []
+  if last and last["type"] == "assistant_message":
+    evidence = await history.evidence(thread["id"], last["id"])
+  cl.user_session.set("previous_validated_evidence", evidence)
+
 
 from agent_graph import build_agent_graph
 
@@ -280,6 +313,7 @@ def format_step_output(
 
 @cl.on_chat_start
 async def on_chat_start():
+  cl.user_session.set("previous_validated_evidence", [])
 
   cl.user_session.set(
      "chat_history",
@@ -296,6 +330,8 @@ async def on_chat_start():
 
 @cl.on_message
 async def main(message: cl.Message):
+  # 避免背景寫入尚未完成就開始長時間推論。
+  await history.save_step(message.to_dict())
 
   chat_history = cl.user_session.get(
     "chat_history"
@@ -366,9 +402,12 @@ async def main(message: cl.Message):
 
   final_answer = final_state["final_answer"]
 
-  await cl.Message(
-    content=final_answer,
-  ).send()
+  verified = final_state.get("evidence", []) if final_state.get("sufficient") is True and final_answer else []
+  reply = cl.Message(content=final_answer, created_at=utc_now())
+  # 同一交易寫入答案與本輪證據，重新整理後即可續問。
+  await history.save_step(reply.to_dict(), verified)
+  reply.persisted = True
+  await reply.send()
 
   chat_history.append({
     "role": "user",
@@ -385,12 +424,7 @@ async def main(message: cl.Message):
     chat_history
   )
 
-  # 1. 這一輪剛取得，而且通過驗證 or 2. 這一輪有回答
-  if final_state.get("sufficient") is True and final_state.get("final_answer"):
-    cl.user_session.set(
-      "previous_validated_evidence",
-      final_state.get("evidence", [])
-    )
+  cl.user_session.set("previous_validated_evidence", verified)
 
 
 @cl.on_stop

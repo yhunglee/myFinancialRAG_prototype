@@ -1,5 +1,36 @@
 # Financial Report RAG Prototype for Taiwan and U.S. Equities
 
+## Quick start / Windows 一鍵啟動與資料庫設定
+
+On Windows, double-click **`start_chainlit.bat`**. It activates `py313`, initializes SQLite when needed and starts Chainlit on loopback. The first launch prompts for the `local` account password. This is a login password, not database encryption.
+
+### 首次啟動
+
+1. 確認已建立 Conda 環境 `py313` 並依下方安裝說明裝好套件。要進行財報問答，先開啟 LM Studio 的模型服務（`http://127.0.0.1:1234`），並確認已有 Chroma 財報資料。腳本不負責啟動模型或重新匯入財報。
+2. 在檔案總管雙擊專案根目錄的 **`start_chainlit.bat`**。腳本會切換到專案目錄並啟用 `py313`。SQLite 是檔案型資料庫，不需另裝或啟動資料庫伺服器。
+3. 若 `history.sqlite3` 不存在，腳本會自動建立檔案和資料表。若檔案已存在但尚未設定帳號，也會引導你設定 `local` 的密碼。請在終端機輸入兩次相同密碼（UTF-8 12–72 bytes，輸入時不顯示）；長度不符或兩次不一致會重新詢問。按 `Ctrl+C` 可取消，下次再啟動即可繼續。
+4. 等待瀏覽器開啟，或前往 <http://127.0.0.1:8000>。使用帳號 `local` 和剛設定的密碼登入。左側可查看歷史對話。
+
+### 每次啟動與關閉
+
+- 之後仍雙擊同一個 `.bat`，沿用原密碼與對話。請保留終端機視窗，結束時按 `Ctrl+C`。若不想自動開瀏覽器，執行 `start_chainlit.bat --headless`。
+- 若找不到 Conda，請在 Anaconda Prompt 執行 `conda activate py313`，切到專案目錄後再執行 `start_chainlit.bat`。若資料庫鎖定或無法讀取，請先關閉其他實例、檢查同步與檔案權限，**不要刪除原檔重試**。
+- **重設登入密碼**：先停止 Chainlit，在專案目錄的 `py313` 環境執行 `python chat_history.py --reset`，依提示重新輸入兩次，再啟動。原有對話保留，舊登入失效。
+- 不用批次檔時，在已啟用 `py313` 的專案目錄執行下列兩行。`--ensure` 只初始化尚未完成的設定，不會重設現有密碼。
+
+```bash
+python chat_history.py --ensure
+python -m chainlit run app.py -w --host 127.0.0.1
+```
+
+### 本機歷史對話與安全性
+
+- 個人單帳號版，僅供本機使用。登入密碼不會加密 SQLite 檔案，有本機檔案存取權的人仍可讀取對話。
+- 第一則問題作為標題。左側歷史列表可搜尋、改名、刪除；點選可回看問答及研究步驟，接續提問。只有已完成的問答會還原為模型上下文，最近回答的已驗證證據供後續追問。新對話不沿用舊證據。不會補回過去未保存的對話，不保存附件。
+- 預設使用 repo 根目錄的 `history.sqlite3`（與 `app.py` 同層），`.gitignore` 排除資料庫及其 WAL、SHM、journal。可預先設定 `RAG_HISTORY_DB` 指向本機檔案，設定密碼及啟動時須使用同一路徑。與 Chroma 分開，不需重新匯入財報。
+- SQLite 檔內含明文問答、查詢證據、登入簽章密鑰及 bcrypt 密碼雜湊。請限制檔案存取權限，不要加入 Git 或分享。若 repo 位於 SynologyDrive，請另將資料庫及其附屬檔排除同步；Git 忽略規則不會阻止雲端同步，避免多台裝置同時開啟。停機後再備份；刪除對話會一併刪除資料列及證據，不代表安全抹除磁碟或既有備份。
+- 回歸測試：`python -m pytest tests/test_chat_history.py -q`，使用獨立測試資料庫。
+
 ## Project Overview
 
 This project is an independently developed prototype for portfolio presentation and technical capability demonstration.
@@ -41,8 +72,8 @@ This project is under active development and is not a production-ready system.
 
 Start the Chainlit interface:
 
-```bash
-chainlit run app.py -w
+```bat
+start_chainlit.bat
 ```
 
 ## Current Scope
@@ -565,8 +596,8 @@ AGPL-v3
 
 啟動 Chainlit 對談介面：
 
-```bash
-chainlit run app.py -w
+```bat
+start_chainlit.bat
 ```
 
 ## 目前產品範圍
