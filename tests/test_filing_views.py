@@ -18,3 +18,14 @@ def test_mediatek_repeated_column():
 def test_no_visible_versions_never_means_all():
     assert snapshot_filter([], None) == {"revision": {"$eq": "NO_VISIBLE_REVISION"}}
     assert snapshot_filter(["v"], {"ticker": "2330"})["$and"][1] == {"ticker": "2330"}
+
+
+def test_release_rejects_wrong_period_and_annual_value():
+    from filing_views import release_rows
+    text = '4Q25 consolidated revenue of NT$150,188 million, 2025 consolidated revenue of NT$595,966 million'
+    assert not list(release_rows(text, '2454', '2025Q3'))
+    row, = release_rows(text, '2454', '2025Q4')
+    assert '150,188' in row and '595,966' not in row
+    text = 'consolidated revenue of NT$1,046.09 billion, net income of NT$505.74 billion for the fourth quarter ended December 31, 2025.'
+    assert not list(release_rows(text, '2330', '2025Q1'))
+    assert '1,046.09' in next(release_rows(text, '2330', '2025Q4'))

@@ -45,6 +45,25 @@ def verified_rows(page, ticker, period):
             yield unit + "\n| Metric | " + " | ".join(labels) + " |\n| " + name + " | " + " | ".join(selected) + " |"
 
 
+def release_rows(page, ticker, period):
+    """依公司新聞稿固定句型驗證當季，不能借用全年或前期金額。"""
+    text = ' '.join(page.split())[:1600]
+    q, year = int(period[-1]), period[:4]
+    label = f'{q}Q{year[2:]}'
+    money = r'([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)'
+    if ticker == '2330':
+        end = ('March 31', 'June 30', 'September 30', 'December 31')[q-1]
+        pattern = rf'consolidated revenue of NT\$\s*{money} billion,.{{0,260}}?quarter ended {end}, {year}\b'
+        unit = 'billions'
+    elif ticker == '2454':
+        pattern = rf'\b{label} consolidated revenue of NT\$\s*{money} million\b'
+        unit = 'millions'
+    else:
+        return
+    for match in re.finditer(pattern, text, re.I):
+        yield f'NT$ {unit}\n| Metric | {label} |\n| Net Revenue | {match[1]} |'
+
+
 def snapshot_filter(revisions, where):
     guard = {"revision": {"$in": revisions} if revisions else {"$eq": "NO_VISIBLE_REVISION"}}
     return {"$and": [guard, where]} if where else guard

@@ -1,7 +1,7 @@
 """SQLite 管版本與可見性；Chroma 只提供候選片段，未完成的版本不可查。"""
 import argparse
 from datetime import date
-from filing_views import verified_rows
+from filing_views import release_rows, verified_rows
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -87,6 +87,9 @@ class Store:
         if not path.resolve().is_relative_to(Path.cwd()):
             raise ValueError("禁止讀取專案外檔案")
         raw = path.read_bytes()
+        # 新聞稿與同季的完整財務報告不是彼此的修訂版，兩者都應可查。
+        if kind == 'earnings' and doc['url'].startswith(('https://www.sec.gov/', 'https://www.mediatek.com/')):
+            kind = 'release'
         digest = sha256(raw).hexdigest()
         slot = ":".join([ticker, period, kind, doc.get("language", "en")])
         key = sha256(json.dumps([slot, digest, published, MODEL, 2]).encode()).hexdigest()
@@ -96,14 +99,20 @@ class Store:
             return len(self.index.get(ids=ids, include=[])["ids"]) == n
         if old and complete(old[0]):
             return 0
-        texts = list(parse(raw))
+        texts = [raw.decode('utf-8-sig')] if path.suffix.lower() == '.txt' else list(parse(raw))
+        if kind in ('release', 'transcript') and doc['url'].startswith(('https://www.sec.gov/', 'https://www.mediatek.com/')):
+            from sources_tw import verify
+            if verify(ticker, period, kind, '\n'.join(texts)) != published:
+                raise ValueError('文件公告日與清單不符')
         pieces = [(n, part) for n, text in enumerate(texts, 1) for part in chunks(text) if part.strip()]
         raw_count = len(pieces)
         if texts and kind == "earnings":
             pieces.extend((1, row) for row in verified_rows(texts[0], ticker, period))
+        if texts and kind == 'release':
+            pieces.extend((1, row) for row in release_rows(texts[0], ticker, period))
         if not pieces:
             raise ValueError("PDF 沒有可檢索文字")
-        offset = {"earnings": 0, "transcript": 100000, "slides": 200000, "filing": 300000}[kind]
+        offset = {"earnings": 0, "transcript": 100000, "slides": 200000, "filing": 300000, "release": 400000}[kind]
         if doc.get("language", "en") == "zh":
             offset += 50000
         for start in range(0, len(pieces), 64):
