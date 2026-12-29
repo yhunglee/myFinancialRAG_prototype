@@ -63,3 +63,10 @@ def test_health_route():
     result = asyncio.run(research({"question": "台積電財務健康分析"}, db))
     assert "毛利率 45%" in result["final_answer"] and "ROE" in result["final_answer"]
     assert not result["sufficient"]
+
+
+def test_call_and_actual_across_years():
+    guide = "CFO: We expect 1Q26 revenue to be between NT$10 billion and NT$12 billion."
+    db = Local([(guide, row("2025Q4", 1, 1)[1]), row("2026Q1", 11, 40)])
+    result = asyncio.run(research({"question": "台積電 2025Q4 至 2026Q1 法說會財測與實績"}, db))
+    assert "符合財測" in result["final_answer"] and "法說會 CFO" in result["final_answer"]

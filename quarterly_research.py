@@ -9,9 +9,11 @@ from financial_analyst import select_sources, section_claim
 from financial_facts import LABELS, extract_fact
 from health_analysis import augment, health
 from research_tables import table_evidence
+from management_analysis import management
 
 
 MODES = {
+    "management": r"法說會|財測|管理層|風險分析|風險揭露|指引|earnings call|guidance|management outlook|risk analysis",
     "peer": r"同業比較|競爭力|競爭優勢比較|產業相對|比較.*(?:財務表現|營運表現)|peer comparison|competitive analysis",
     "health": r"健檢|財務健康|償債能力|營運效率|獲利能力|負債比率|流動比率|RO[AE](?![a-z])|financial health",
     "trend": r"趨勢|轉折|跨季|trend|(?:最近|過去|近)\s*[一二三四五六七八九十兩\d]+\s*季.*(?:走勢|分析)",
@@ -175,6 +177,12 @@ def analyze(ticker, periods, sources, question, plan, facts):
     lines, missing = [], []
     if "trend" in plan:
         lines, missing = trend(ticker, periods, facts, sources, question)
+    if "management" in plan:
+        with localcontext() as ctx:
+            ctx.prec = 50
+            rows, gaps = management(ticker, periods, sources, facts)
+        lines.extend([f"### {ticker}｜管理層與風險（未檢出不代表不存在）", *rows])
+        missing.extend(gaps)
     if "health" in plan:
         for period in periods:
             rows, gaps = health(ticker, period, facts[period], facts[shift(period, -1)])
@@ -194,7 +202,8 @@ async def research(state, collection):
     books = dict(zip(tickers, rows, strict=True))
     common = set.intersection(*(set(b) for b in rows))
     latest = max(common, default=None) or max((p for b in rows for p in b), default=None)
-    periods = window(question, latest, 4 if "trend" in plan else 1)
+    many = "trend" in plan or re.search(r"歷史財測|財測.*實績|guidance.*actual", question, re.I)
+    periods = window(question, latest, 4 if many else 1)
     if not periods:
         return finish([], ["無季報或期間不明；請用 YYYYQn，最多連續十二季"])
     data = await asyncio.gather(*(asyncio.to_thread(collect, t, periods, books[t], plan) for t in tickers))

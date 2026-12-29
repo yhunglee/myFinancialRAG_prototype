@@ -78,6 +78,8 @@ start_chainlit.bat
 
 ## Financial analyst
 
+Phase 9: `TSMC guidance vs actual 2025Q4` checks dated guidance against same-basis actuals and quotes management and risk disclosures. Earnings calls require indexed text with identifiable speakers; there is no live transcript feed.
+
 Phase 8: `TSMC MediaTek peer comparison 2025Q4` compares same-period revenue, margins and YoY growth. The median represents only the named sample. No currency conversion or ranking incomplete samples.
 
 Phase 7: `TSMC 2025Q4 financial health` reports profitability, leverage, liquidity, cash flow and efficiency. Quarterly ROE/ROA require net income and two consecutive balance sheets; no annualization.
@@ -608,6 +610,8 @@ start_chainlit.bat
 ```
 
 ## 金融分析師
+
+Phase 9：`台積電 2025Q4 歷史財測與實績、法說會及風險分析`。依揭露季列出原文，營收、毛利率及營益率只比對可核對的同口徑實績。需先匯入法說會文字並能辨識講者，不會自動下載逐字稿。
 
 Phase 8：`台積電與聯發科 2025Q4 同業比較`。以同季營收、毛利率、營益率、營收年增率衡量相對表現；僅列指定樣本中位數，不代表全產業。混幣不換算，樣本不全不排名。
 
