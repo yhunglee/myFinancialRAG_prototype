@@ -6,6 +6,10 @@ Run `python filing_store.py` from the repo in py313 with the multilingual MiniLM
 
 在專案根目錄執行 `python filing_store.py` 匯入內附三份 PDF；`python filing_store.py .financial_data/manifest.json` 匯入其他資料。清單為 JSON 陣列，每筆含 `ticker`（字串）、`period`（2025Q4）、`kind`（earnings/transcript/slides/filing）、`language`（en/zh）、`url`、`path`（專案內）及 `published`（YYYY-MM-DD 或 null，未知日期不供歷史查詢）。每公司、季度、種類、語言代表一個版本序列。清單需先核對來源與日期，僅匯入可信 PDF。解析文字與換行，不保證還原所有表格或掃描頁。失敗記在 SQLite failures，修復後重跑。`.financial_data/` 不進 Git，仍可能被雲端同步；此庫非對話庫。
 
+Opt in before starting the agent: `set RAG_FILING_STORE=1` (Windows cmd). `set RAG_AS_OF=2025-12-31` pins a date-filtered snapshot for filing retrieval only, not conversation history or model knowledge. Restart after ingestion. Clear both variables to restore the default index.
+
+在 Windows cmd 設定上述變數後啟動 Agent，可用新索引。日期限定只作用於財報檢索，請另開新對話。內附檔未核實公告日，指定歷史日期時會排除。台積電與聯發科部分英文首頁表格依欄位還原，單季任務在向量 Top-K 之外補入符合的表格列，保留衝突檢查。未支援版型只保留原始文字。
+
 ## Quick start / Windows 一鍵啟動與資料庫設定
 
 On Windows, double-click **`start_chainlit.bat`**. It activates `py313`, initializes SQLite when needed and starts Chainlit on loopback. The first launch prompts for the `local` account password. This is a login password, not database encryption.

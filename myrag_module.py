@@ -457,6 +457,11 @@ class FinancialRAGService:
       where_filter=where_filter,
     )
 
+    from filing_views import Snapshot
+    if (company and period and quarter_number and db_ticker
+        and isinstance(getattr(self, "collection", None), Snapshot)):
+      docs, metadatas = self.collection.augment(task, where_filter, docs, metadatas)
+
     retrieved_contexts = {
       label: docs
     }

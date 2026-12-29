@@ -1,6 +1,7 @@
 """SQLite 管版本與可見性；Chroma 只提供候選片段，未完成的版本不可查。"""
 import argparse
 from datetime import date
+from filing_views import verified_rows
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -88,14 +89,18 @@ class Store:
         raw = path.read_bytes()
         digest = sha256(raw).hexdigest()
         slot = ":".join([ticker, period, kind, doc.get("language", "en")])
-        key = sha256(json.dumps([slot, digest, published, MODEL, 1]).encode()).hexdigest()
+        key = sha256(json.dumps([slot, digest, published, MODEL, 2]).encode()).hexdigest()
         old = self.db.execute("SELECT parts FROM filings WHERE id=?", (key,)).fetchone()
         def complete(n):
             ids = [f"{key}:{i}" for i in range(n)]
             return len(self.index.get(ids=ids, include=[])["ids"]) == n
         if old and complete(old[0]):
             return 0
-        pieces = [(n, part) for n, text in enumerate(parse(raw), 1) for part in chunks(text) if part.strip()]
+        texts = list(parse(raw))
+        pieces = [(n, part) for n, text in enumerate(texts, 1) for part in chunks(text) if part.strip()]
+        raw_count = len(pieces)
+        if texts and kind == "earnings":
+            pieces.extend((1, row) for row in verified_rows(texts[0], ticker, period))
         if not pieces:
             raise ValueError("PDF 沒有可檢索文字")
         offset = {"earnings": 0, "transcript": 100000, "slides": 200000, "filing": 300000}[kind]
@@ -106,7 +111,7 @@ class Store:
             texts = [text for _, text in batch]
             meta = [dict(ticker=ticker, year=int(period[:4]), quarter=period[4:], page=n,
                          source=doc["url"], file_name=path.name, kind=kind, revision=key,
-                         published=published or "", chunk_index=offset+i)
+                         published=published or "", chunk_index=offset+i, normalized_row=i >= raw_count)
                     for i, (n, _) in enumerate(batch, start)]
             self.index.upsert(ids=[f"{key}:{start+i}" for i in range(len(batch))],
                               documents=texts, metadatas=meta, embeddings=self.encode(texts))

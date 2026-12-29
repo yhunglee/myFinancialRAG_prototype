@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 from typing import Literal
 from pydantic import BaseModel
 from openai import OpenAI
@@ -32,6 +33,12 @@ rag_service = FinancialRAGService(
   db_path="./chroma_db",
   collection_name="financial_reports",
 )
+
+# 只在明確啟用時切換資料庫；日期限制絕不退回無限制的舊索引。
+if os.getenv("RAG_FILING_STORE") == "1" or os.getenv("RAG_AS_OF"):
+  from filing_store import open_store
+  from filing_views import Snapshot
+  rag_service.collection = Snapshot(open_store(), os.getenv("RAG_AS_OF"))
 
 entity_normalizer = StockEntityNormalizer()
 
