@@ -76,9 +76,9 @@ Start the Chainlit interface:
 start_chainlit.bat
 ```
 
-## Financial analyst (first release)
+## Financial analyst
 
-Ask `Analyze TSMC 2025Q4 performance, growth drivers and risks.` The rule-based router distinguishes quantitative, qualitative and hybrid questions. For one company and quarter, the analyst scans matching Chroma chunks once and dispatches parallel LangGraph sections. Numeric claims reuse the financial fact parser; qualitative sections use explicit statements, with limited template-based interpretation. Missing sections are marked separately. This is not a general-purpose forecast or an independent semantic audit.
+Ask `Analyze TSMC 2025Q4 performance, growth drivers and risks.` The rule-based router distinguishes quantitative, qualitative and hybrid questions. For one company and quarter, the analyst scans matching Chroma chunks once and dispatches parallel LangGraph sections. Numeric claims reuse the financial fact parser; qualitative sections use explicit statements, with limited template-based interpretation. Missing sections are marked separately. When both driver quotes are verified, the local model drafts a Chinese contrast. Python checks known factors against each clause’s source, then the same model reviews the draft in a fresh request. Only approved text appears with both citations. Unsupported phrasing, timeout or rejection leaves the original report intact. This limited vocabulary and same-model review cannot guarantee correctness.
 
 ## Current Scope
 
@@ -601,13 +601,14 @@ AGPL-v3
 start_chainlit.bat
 ```
 
-## 金融分析師（第一版）
+## 金融分析師
 
 在 Chainlit 輸入 `分析台積電 2025Q4 的營運表現、成長原因及風險`，或 `台積電 2025Q4 毛利率改善的原因是什麼？`。不需重建向量庫。
 
 - `research_type_router` 用中英文關鍵字區分量化、質化、混合問題。一般數值題沿用原本的查詢與計算流程。
 - 分析師模式限單一公司及單一季度。以公司和財報期間篩選 Chroma，讀取該季報片段後以 `Send` 平行處理各項目，再依問題順序彙整。
-- 目前支援營收、毛利率、兩者的變動原因，以及明確的公司展望與風險敘述。數值使用 `extract_fact`，歸因以英文財報同句明示為主。逐項重新核對來源及數字並標示 chunk，部分原文附規則式中文解讀。此檢查不是獨立的語意驗證模型。
+- 目前支援營收、毛利率、兩者的變動原因，以及明確的公司展望與風險敘述。數值使用 `extract_fact`，歸因以英文財報同句明示為主。逐項重新核對來源及數字並標示 chunk，部分原文附規則式中文解讀。
+- 營收及毛利率皆有可核對的歸因原文時，本機模型才會產生對照解讀。Python 逐句核對已知動因，再由同一模型以獨立請求覆核。通過才附上兩筆引用，否則保留原報告。詞彙表有限，可能略過正確解讀；同模型覆核仍可能誤判，不能取代原文查核。
 - 無法核對的項目標記證據不足，保留能回答的部分。沒有找到風險揭露不代表沒有風險。多期、同業分析、估值及投資建議不在本版範圍。
 
 ## 目前產品範圍

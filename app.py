@@ -99,6 +99,8 @@ STEP_NAMES = {
   "analyst_retrieve": "查找指定公司季報",
   "analyst_section": "分析財報項目",
   "verify_claims": "逐項核對引文與數字",
+  "draft_insight": "對照營收與毛利率動因",
+  "review_insight": "覆核模型解讀",
   "analyst_report": "彙整分析報告",
   "contextualize_question": "Resolving Conversation Context",
   "intent_router": "Understanding Question",
@@ -131,6 +133,10 @@ def format_step_output(
     return key + ("：找到候選證據" if claim else "：證據不足")
   if node_name == "verify_claims":
     return f"通過 {len(update['analysis_claims'])} 項核對"
+  if node_name == "draft_insight":
+    return "已產生待審解讀" if update["analysis_draft"] else "未取得合格解讀"
+  if node_name == "review_insight":
+    return "解讀通過覆核" if update["analysis_insight"] else "僅保留原報告"
   if node_name == "analyst_report":
     return update["final_answer"]
 

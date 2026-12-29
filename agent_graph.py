@@ -20,6 +20,7 @@ from agent_node import (
 
 from analyst_nodes import (
   analyst_retrieve, dispatch_sections, analyst_section, verify_claims, analyst_report,
+  route_reasoning, draft_insight, review_insight,
 )
 from fanout_nodes import (
   dispatch_research_tasks,
@@ -147,7 +148,11 @@ def build_agent_graph():
   )
   graph.add_conditional_edges("analyst_retrieve", dispatch_sections, ["analyst_section", "analyst_report"])
   graph.add_edge("analyst_section", "verify_claims")
-  graph.add_edge("verify_claims", "analyst_report")
+  graph.add_node("draft_insight", draft_insight)
+  graph.add_node("review_insight", review_insight)
+  graph.add_conditional_edges("verify_claims", route_reasoning, ["draft_insight", "analyst_report"])
+  graph.add_edge("draft_insight", "review_insight")
+  graph.add_edge("review_insight", "analyst_report")
   graph.add_edge("analyst_report", END)
   graph.add_edge("research_planner", "evidence_reuse_checker")
   graph.add_edge("research_task_worker", "fan_in_gate")

@@ -47,3 +47,16 @@ def test_timeout_preserves_extract_only_path():
     ask = Mock(side_effect=APITimeoutError(request=Mock()))
     assert not propose(CLAIMS, ask)
     assert not review(CLAIMS, TEXT, ask)
+
+
+def test_crossed_drivers_never_reach_self_review():
+    ask = Mock(return_value=YES)
+    assert not review(CLAIMS, "營收受成本節省支撐；毛利率受需求影響。", ask)
+    assert not review(CLAIMS, "營收受需求與匯率支撐；毛利率受成本影響。", ask)
+    ask.assert_not_called()
+
+
+def test_pdf_spacing_preserves_valid_factors():
+    quote = {**B, "original_text": "Gross margin improved due to favorable foreign  exchange  rate."}
+    text = "營收受需求支撐；毛利率受有利匯率影響。"
+    assert review({**CLAIMS, "margin_drivers": {"quotes": [quote]}}, text, Mock(return_value=YES)) == text

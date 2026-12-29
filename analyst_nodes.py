@@ -2,7 +2,8 @@
 import asyncio
 import re
 from langgraph.types import Send
-from agent_node import entity_normalizer, rag_service
+from agent_node import entity_normalizer, rag_service, client, MODEL_NAME
+from analyst_reasoning import propose, review, evidence, DRAFT
 from financial_analyst import section_claim, select_sources, verified, report
 
 
@@ -61,8 +62,42 @@ def verify_claims(state):
     return {"analysis_claims": accepted}
 
 
+def ask_reasoner(prompt, payload):
+    fields = ({"text": {"type": "string"}} if prompt == DRAFT else
+              {key: {"type": "boolean"} for key in ("revenue", "margin", "no_extra_claims")})
+    schema = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+    # Gemma 的推理 token 也計入上限；截斷時不得把未完成的內容當成覆核結果。
+    result = client.with_options(timeout=60, max_retries=0).chat.completions.create(
+        model=MODEL_NAME, temperature=0, max_tokens=1536,
+        response_format={"type": "json_schema", "json_schema": {"name": "insight", "strict": True, "schema": schema}},
+        messages=[{"role": "system", "content": prompt}, {"role": "user", "content": payload}],
+    )
+    if not result.choices or result.choices[0].finish_reason != "stop":
+        return None
+    return result.choices[0].message.content
+
+
+def route_reasoning(state):
+    return "draft_insight" if evidence(state["analysis_claims"]) else "analyst_report"
+
+
+def draft_insight(state):
+    return {"analysis_draft": propose(state["analysis_claims"], ask_reasoner)}
+
+
+def review_insight(state):
+    return {"analysis_insight": review(state["analysis_claims"], state["analysis_draft"], ask_reasoner)}
+
+
 def analyst_report(state):
     if state["analysis_error"]:
         return {"final_answer": state["analysis_error"], "sufficient": False,
                 "missing_information": [state["analysis_error"]], "failure_type": "missing_evidence"}
-    return report(state["analysis_plan"], state["analysis_claims"], state["analysis_ticker"], state["analysis_period"])
+    claims = state["analysis_claims"]
+    ticker, period = state["analysis_ticker"], state["analysis_period"]
+    result = report(state["analysis_plan"], claims, ticker, period)
+    if state.get("analysis_insight"):
+        citations = "".join(f'〔{ticker} {period}，chunk {claims[key]["quotes"][0]["chunk_index"]}〕'
+                            for key in ("revenue_drivers", "margin_drivers"))
+        result["final_answer"] += "\n\n**模型綜合解讀（非原文）**\n\n" + state["analysis_insight"] + citations
+    return result

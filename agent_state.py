@@ -94,6 +94,8 @@ class FinancialResearchState(TypedDict):
   analysis_sources: list
   analysis_candidates: Annotated[list, operator.add]
   analysis_claims: dict
+  analysis_draft: str
+  analysis_insight: str
   analysis_error: str
 
   # intent_router 輸出
