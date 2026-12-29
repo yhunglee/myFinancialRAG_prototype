@@ -2,7 +2,11 @@ from __future__ import annotations
 from typing import Literal
 from pydantic import BaseModel
 from openai import OpenAI
-from decimal import Decimal, getcontext, localcontext
+from decimal import Decimal, getcontext
+from financial_calculator import (
+  FINANCIAL_NUMBER_PATTERN, calculate, detect, growth_period, render,
+  normalize_financial_value_to_million, ordered_ids,
+)
 
 from agent_state import (
   FinancialResearchState,
@@ -14,7 +18,7 @@ from entity_normalizer import StockEntityNormalizer
 import re
 import asyncio
 
-FINANCIAL_NUMBER_PATTERN = r"\d+(?:,\d{3})*(?:\.\d+)?"
+
 
 client = OpenAI(
   base_url="http://localhost:1234/v1",
@@ -63,8 +67,10 @@ class RouterResult(BaseModel):
 
 # 只有不帶新公司、期間或指標的短追問才可直接沿用前一輪證據。
 SHORT_CALC = re.compile(
-  r"(?:那|那麼|請問)?(?:這兩期|兩者|兩期)?(?:的)?(?:成長率|增長率|差額|相差|差)"
-  r"(?:是|為)?(?:多少|呢)?[？?。]?"
+  r"(?:那麼|那|請問)?(?:這兩期|兩者|兩期|全部)?的?"
+  r"(?:成長率|增長率|差額|相差|差|加總|合計|加起來|總和|平均值?|年複合成長率|CAGR|"
+  r"毛利率|營益率|營業利益率|比率|占比|佔比|差幾個百分點|相差多少個百分點)"
+  r"(?:是|為)?(?:多少|呢)?[？?。]?", re.I,
 )
 
 
@@ -82,7 +88,16 @@ def contextualize_question(
   不需要浪費一次 LLM
   """
   prior = state.get("previous_validated_evidence") or []
-  if chat_history and len(prior) == 2 and SHORT_CALC.fullmatch(question.strip()):
+  short = SHORT_CALC.fullmatch(question.strip())
+  aggregate = detect(question) in {"sum", "average"} and "兩" not in question
+  # 明確指名兩家舊公司且沒有新期間或指標時，按問句方向重用。
+  if len(prior) == 2 and detect(question) in {"ratio", "percentage_of_total"}:
+    companies = {e.get("company") for e in prior}
+    if len(companies) == 2 and all(companies):
+      names = "(?:" + "|".join(map(re.escape, companies)) + ")"
+      match = re.fullmatch(rf"那?({names})(?:是|占|佔)({names})的?(?:幾倍|多少倍|百分之多少|多少|幾%)[？?]?", question)
+      short = match and match[1] != match[2]
+  if chat_history and short and (len(prior) == 2 or (aggregate and len(prior) > 2)):
     labels = [" ".join(str(e.get(k) or "") for k in ("company", "period", "topic")) for e in prior]
     return {"standalone_question": "、".join(labels) + "：" + question,
             "reuse_evidence": True, "evidence": prior, "sufficient": True}
@@ -333,103 +348,7 @@ class CalculationPlan(BaseModel):
   evidence_ids: list[str]
 
 
-def normalize_financial_value_to_million(
-  value: float | Decimal,
-  unit: str,
-) -> Decimal:
 
-  value_decimal = Decimal(str(value))
-  normalized_unit = unit.strip().lower()
-
-  if normalized_unit in {"million", "百萬"}:
-    return value_decimal
-
-  if normalized_unit == 'billion':
-    return value_decimal * Decimal('1000')
-
-  if normalized_unit == "億":
-    return value_decimal * Decimal('100')
-
-  raise ValueError(
-    f"Unsupported financial unit: {unit}"
-  )
-
-AMOUNT = re.compile(
-  rf"(?<![\d.,])({FINANCIAL_NUMBER_PATTERN})\s*(billions?|millions?|十億|億|百萬)(?![a-z])",
-  re.I,
-)
-TWD = re.compile(r"NT\$|(?<![A-Za-z])(?:TWD|NTD)(?![A-Za-z])|[台臺]幣|New Taiwan dollars?", re.I)
-USD = re.compile(r"US\$|(?<![A-Za-z])USD(?![A-Za-z])|美元|美金|U\.?S\.? dollars?", re.I)
-
-
-def ground_operand(item: dict) -> dict | None:
-  """每筆已驗證答案須有唯一金額與明確幣別；不猜測多值、負號或會計括號。"""
-  text = item.get("answer") or ""
-  matches = list(AMOUNT.finditer(text))
-  currencies = [code for code, pattern in (("TWD", TWD), ("USD", USD)) if pattern.search(text)]
-  if len(matches) != 1 or len(currencies) != 1:
-    return None
-  match = matches[0]
-  prefix = USD.sub("", TWD.sub("", text[:match.start()])).rstrip()
-  if prefix.endswith(("-", "−", "(", "（", "負", "~", "至", "–", "～")):
-    return None
-  number, raw_unit = match.groups()
-  unit = raw_unit.lower().rstrip("s")
-  if unit == "十億":
-    unit = "billion"
-  value = Decimal(number.replace(",", ""))
-  return {
-    "evidence_id": item["evidence_id"], "task_id": item.get("task_id"),
-    "label": " ".join(str(item[k]) for k in ("company", "period", "topic") if item.get(k)) or item["evidence_id"],
-    "source_text": match.group(), "currency": currencies[0],
-    "value": value, "unit": unit,
-    "normalized_value": normalize_financial_value_to_million(value, unit),
-    "normalized_unit": "million",
-  }
-
-
-def growth_period(value: str) -> tuple[int, int] | None:
-  match = re.fullmatch(r"(\d{4})年?(?:(?:Q|第)([1-4一二三四])季?)?", re.sub(r"\s", "", value or ""), re.I)
-  if not match:
-    return None
-  quarter = (match[2] or "0").translate(str.maketrans("一二三四", "1234"))
-  return int(match[1]), int(quarter)
-
-
-def calculate_growth(evidence: dict, question: str) -> dict:
-  """比較同一指標的兩期金額；基期由時間決定，不能依賴 fan-in 順序。"""
-  def reject(reason):
-    return {"calculation_required": True, "calculation_results": [],
-            "calculation_error": f"無法計算成長率：{reason}。"}
-
-  if len(evidence) != 2:
-    return reject("請指定同一家公司、同一指標的兩期金額")
-  items = list(evidence.values())
-  for key, normalize in (("company", normalize_company_for_reuse), ("topic", normalize_topic_for_reuse)):
-    values = [normalize(item.get(key)) for item in items]
-    if not values[0] or values[0] != values[1]:
-      return reject("需要相同公司及相同財務指標")
-  periods = [growth_period(item.get("period")) for item in items]
-  if not all(periods) or periods[0] == periods[1] or bool(periods[0][1]) != bool(periods[1][1]):
-    return reject("請指定兩個不同季度或兩個不同年度")
-  (start, base), (end, current) = sorted(zip(periods, items))
-  if re.search(r"年增|同比|YoY", question, re.I) and (end[0]-start[0], end[1]-start[1]) != (1, 0):
-    return reject("年增率需要前一年同期資料")
-  if re.search(r"季增|環比|QoQ", question, re.I) and (not start[1] or (end[0]-start[0])*4+end[1]-start[1] != 1):
-    return reject("季增率需要相鄰兩季資料")
-  with localcontext() as ctx:
-    ctx.prec = 50
-    a, b = ground_operand(base), ground_operand(current)
-    if not a or not b or a["currency"] != b["currency"]:
-      return reject("兩期都需要明確、同幣別的單一金額")
-    original = a["normalized_value"]
-    if original <= 0:
-      return reject("基期金額必須大於零")
-    rate = (b["normalized_value"] - original) * 100 / original
-    result = {"operation": "growth_rate", "operand_a": a, "operand_b": b,
-              "result": rate, "unit": "%", "base_period": base["period"],
-              "current_period": current["period"], "company": current["company"], "topic": current["topic"]}
-    return {"calculation_required": True, "calculation_results": [result], "calculation_error": ""}
 
 
 def calculator(
@@ -443,9 +362,22 @@ def calculator(
     for i, item in enumerate(state["evidence"], 1)
   }
 
-  # 成長率是衍生數值，文件只需提供兩期原始金額。
-  if re.search(r"成長率|增長率|年增率|季增率|growth rate", state.get("question") or question, re.I):
-    return calculate_growth(evidence, question)
+  # 已明確指定運算時由程式選公式；不把檢索順序當作分子、分母順序。
+  raw = state.get("question") or question
+  operation = detect(raw) or detect(question)  # 追問優先，避免把上一輪的指標當成本輪運算。
+  for item in evidence.values():
+    item["company_key"] = normalize_company_for_reuse(item["company"])
+  if operation in {"gross_margin", "operating_margin"} and len(evidence) == 1:
+    # 使用者只查詢已揭露的利潤率時，直接保留原始百分比，不拿它再除一次。
+    item = next(iter(evidence.values()))
+    if detect(item.get("topic") or "") == operation and re.search(r"[％%]", item.get("answer") or ""):
+      return {"calculation_required": False, "calculation_results": [], "calculation_error": ""}
+  if operation and operation != "difference":
+    ids = ordered_ids(operation, evidence, raw if state.get("reuse_evidence") else question)
+    if ids is None:
+      return {"calculation_required": True, "calculation_results": [],
+              "calculation_error": "請指定計算方向，例如「聯發科營收占台積電營收的百分之多少？」"}
+    return calculate(operation, evidence, ids, raw + " " + question)
 
   system_prompt = """
   You are a calculation planner for a financial research system.
@@ -531,28 +463,14 @@ def calculator(
   output = {"calculation_required": plan.calculation_required,
             "calculation_results": [], "calculation_error": ""}
   if not plan.calculation_required:
+    # 已明確要求差額，模型漏判時也不能讓報告節點自行心算。
+    if operation == "difference":
+      return calculate(operation, evidence, list(evidence), question)
     return output
 
-  ids = plan.evidence_ids
-  if (plan.operation != "difference" or len(ids) != 2 or ids[0] == ids[1]
-      or any(key not in evidence for key in ids)):
+  if plan.operation != "difference":
     return output
-
-  # 隔離專案全域的六位精度，避免換算後相減遺失小數。
-  with localcontext() as ctx:
-    ctx.prec = 50
-    left, right = (ground_operand(evidence[key]) for key in ids)
-    if not left or not right:
-      output["calculation_error"] = "無法確認差額，請確認兩筆資料各有單一金額、單位與明確幣別。"
-    elif left["currency"] != right["currency"]:
-      output["calculation_error"] = "資料同時包含新台幣與美元，無法直接計算差額。請先統一幣別。"
-    else:
-      output["calculation_results"] = [{
-        "operation": "difference", "operand_a": left, "operand_b": right,
-        "result": abs(left["normalized_value"] - right["normalized_value"]),
-        "currency": left["currency"], "unit": "million",
-      }]
-  return output
+  return calculate(plan.operation, evidence, plan.evidence_ids, question)
 
 class ContextualizedQuestion(BaseModel):
   standalone_question: str
@@ -598,7 +516,13 @@ def research_planner(state):
   10. Do not create a separate comparison task. Comparison will be performed later by the report writer.
   11. Keep the plan as small as possible while still answering the research goal.
   12. For growth rates, retrieve the underlying monetary metric separately
-      for the base and current periods. Do not look up the computed rate.
+      for the base and current periods, including CAGR. Do not look up the computed rate.
+  13. For sums, averages, ratios and shares, make one task per requested
+      input amount with an explicit currency. Never retrieve a computed total.
+  14. Gross margin requires gross profit and revenue in separate tasks;
+      operating margin requires operating income and revenue. Use the same
+      period and company. For percentage-point differences instead retrieve
+      each requested percentage separately, preserving the % sign.
   """
 
   user_prompt = f"""
@@ -1611,8 +1535,8 @@ def evidence_checker(state: FinancialResearchState) -> dict:
   Your job is to determine whether the retrieved evidence is sufficient
   to answer the original research question.
 
-  For a growth rate, the two underlying amounts suffice. The percentage
-  will be computed later and need not appear in either document.
+  For derived calculations, check all requested inputs, not the final
+  computed value. Percentages are inputs for percentage-point differences.
   Evaluate ONLY the supplied research plan and retrieved evidence.
   Do not use outside knowledge.
   Do not invent financial facts.
@@ -2024,15 +1948,9 @@ def report_writer(state: FinancialResearchState) -> dict:
     []
   )
 
-  if calculation_results and calculation_results[0]["operation"] == "growth_rate":
-    result = calculation_results[0]
-    a, b = result["operand_a"], result["operand_b"]
-    return {"final_answer": (
-      f"{result['company']} {result['topic']}從 {result['base_period']} 到 "
-      f"{result['current_period']} 的成長率為 {result['result']:.2f}%。"
-      f"（{a['currency']}，單位：百萬；計算式："
-      f"({b['normalized_value']:,f} − {a['normalized_value']:,f}) ÷ {a['normalized_value']:,f} × 100%）"
-    )}
+  # 直接輸出已驗證算式，避免報告模型改動數字與單位。
+  if calculation_results:
+    return {"final_answer": render(calculation_results[0])}
 
   # 缺少必要的計算結果時，不讓模型自行補算未驗證的數字。
   if state.get("calculation_required") and not calculation_results:
