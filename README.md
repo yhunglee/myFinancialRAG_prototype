@@ -10,6 +10,12 @@ Opt in before starting the agent: `set RAG_FILING_STORE=1` (Windows cmd). `set R
 
 在 Windows cmd 設定上述變數後啟動 Agent，可用新索引。日期限定只作用於財報檢索，請另開新對話。內附檔未核實公告日，指定歷史日期時會排除。台積電與聯發科部分英文首頁表格依欄位還原，單季任務在向量 Top-K 之外補入符合的表格列，保留衝突檢查。未支援版型只保留原始文字。
 
+### Finance benchmark v1 / 金融元件基準
+
+`python finance_bench.py` checks two pinned PDFs, builds an isolated index and writes `.financial_data/bench-{vector,hybrid}-{5,10,20}.json`. 60 component cases share nine source rows. Company, metric, period and operation are supplied; this is NOT an end-to-end or RAGAS score. Timings exclude embedding, planner and LLM. Hybrid retrieves extra checked rows beyond K.
+
+60 題來自兩份 2025Q4 英文文件的 9 列及比較欄，不是 60 份獨立證據。27 題查值、18 題跨季差額／百分點、6 題跨公司差額、9 題日期拒答。拒答只驗未知公告日排除，不代表所有時間洩漏已解決。數值以新台幣百萬元或百分率比對，另核對頁碼、檔名及原文。結果僅適合比較檢索與計算，不能外推至其他公司或法說會。
+
 ## Quick start / Windows 一鍵啟動與資料庫設定
 
 On Windows, double-click **`start_chainlit.bat`**. It activates `py313`, initializes SQLite when needed and starts Chainlit on loopback. The first launch prompts for the `local` account password. This is a login password, not database encryption.
