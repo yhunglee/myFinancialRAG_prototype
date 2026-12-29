@@ -392,8 +392,13 @@ def calculator(
   system_prompt = """
   You are a calculation planner for a financial research system.
 
-  Determine whether the user's question requires a supported
-  numerical calculation using ONLY the supplied validated evidence.
+  Decide calculation_required from the user's question alone.
+  If the user asks for a numerical gap (including "what is the
+  difference in revenue"), set calculation_required=true and
+  operation="difference". The gap need not appear in the evidence:
+  the calculator will compute it. Use evidence only to extract the
+  two input values. If an input is missing, return the available
+  operands without changing the decision or inventing a value.
 
   Currently supported operation:
   - difference
@@ -424,7 +429,8 @@ def calculator(
   4. Preserve each operand's value and unit exactly as stated
     in the evidence.
   5. Do not perform the arithmetic yourself.
-  6. For difference, return exactly two operands.
+  6. For difference, return one operand per requested value if available,
+     at most two. Different units are allowed.
   7. If no supported calculation is required, return:
     - calculation_required=false
     - operation="none"
@@ -476,18 +482,7 @@ def calculator(
       "calculation_results": []
     }
 
-  if plan.operation == 'difference':
-
-    if len(plan.operands) != 2:
-      print(
-        "[Calculator] SKIP:"
-        "difference requires exactly two operands, "
-        f"but received {len(plan.operands)}."
-      )
-      return {
-        "calculation_required": False,
-        "calculation_results": []
-      }
+  if plan.operation == 'difference' and len(plan.operands) == 2:
 
     operand_a = plan.operands[0]
     operand_b = plan.operands[1]
@@ -537,8 +532,9 @@ def calculator(
       "calculation_results": [result],
     }
 
+  # 計畫不完整不代表使用者不需要計算，保留需求讓報告節點停止推算。
   return {
-    "calculation_required": False,
+    "calculation_required": True,
     "calculation_results": [],
   }
 
@@ -1971,6 +1967,10 @@ def report_writer(state: FinancialResearchState) -> dict:
     []
   )
 
+  # 缺少必要的計算結果時，不讓模型自行補算未驗證的數字。
+  if state.get("calculation_required") and not calculation_results:
+    return {"final_answer": "目前無法確認差額，因為計算器未取得有效的計算結果。"}
+
   system_prompt = """
   You are a financial research report writer for a RAG system.
 
@@ -2001,8 +2001,8 @@ def report_writer(state: FinancialResearchState) -> dict:
      comparison using the evidence for each company.
   8. For comparison questions, do not merely list the values.
      Explicitly state which company has the higher value.
-  9. Do not independently perform financial calculations
-     when a calculation result is supplied.
+  9. Never perform arithmetic yourself. If no calculation result is
+     supplied, do not report a numerical difference.
   10. When calculation results are supplied,
       use those results as the authoritative calcualted values.
   11. Do not change or recompute supplied calculation results.
