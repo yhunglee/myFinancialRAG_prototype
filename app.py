@@ -95,6 +95,11 @@ def create_initial_state(
 
 
 STEP_NAMES = {
+  "research_type_router": "辨識研究類型",
+  "analyst_retrieve": "查找指定公司季報",
+  "analyst_section": "分析財報項目",
+  "verify_claims": "逐項核對引文與數字",
+  "analyst_report": "彙整分析報告",
   "contextualize_question": "Resolving Conversation Context",
   "intent_router": "Understanding Question",
   "research_planner": "Planning Research",
@@ -115,6 +120,19 @@ def format_step_output(
   """
   將 LangGraph raw state 轉換成一般使用者看的內容
   """
+
+  # 步驟面板只顯示進度，不把整份季報存入歷史對話。
+  if node_name == "research_type_router":
+    return update["research_type"] + "：" + "、".join(update["analysis_plan"])
+  if node_name == "analyst_retrieve":
+    return update["analysis_error"] or f"讀取 {len(update['analysis_sources'])} 個財報片段"
+  if node_name == "analyst_section":
+    key, claim = update["analysis_candidates"][0]
+    return key + ("：找到候選證據" if claim else "：證據不足")
+  if node_name == "verify_claims":
+    return f"通過 {len(update['analysis_claims'])} 項核對"
+  if node_name == "analyst_report":
+    return update["final_answer"]
 
   if node_name == "research_task_worker":
 
@@ -324,7 +342,8 @@ async def on_chat_start():
     content=(
       "Financial Agentic RAG 已啟動。\n\n"
       "你可以詢問財報資訊，例如:\n"
-      "`比較台積電和聯發科 2025 年第四季營收`"
+      "`比較台積電和聯發科 2025 年第四季營收`\n\n"
+      "`分析台積電 2025Q4 的營運表現、成長原因及風險`"
     )
   ).send()
 

@@ -3,6 +3,9 @@ from research_router import research_type_router
 
 
 @pytest.mark.parametrize("question,kind,plan", [
+    ("台積電營收為何？", "quantitative", []),
+    ("分析台積電 EPS", "qualitative", ["unsupported"]),
+    ("分析營收展望", "qualitative", ["outlook"]),
     ("台積電營收是多少？", "quantitative", []),
     ("兩家營收相差多少？", "quantitative", []),
     ("毛利率季增幾個百分點？", "quantitative", []),

@@ -89,6 +89,12 @@ class FinancialResearchState(TypedDict):
 
   research_type: Literal["quantitative", "qualitative", "hybrid"]
   analysis_plan: list[str]
+  analysis_ticker: str
+  analysis_period: str
+  analysis_sources: list
+  analysis_candidates: Annotated[list, operator.add]
+  analysis_claims: dict
+  analysis_error: str
 
   # intent_router 輸出
   intent: str

@@ -18,6 +18,9 @@ from agent_node import (
   failure_report_writer,
 )
 
+from analyst_nodes import (
+  analyst_retrieve, dispatch_sections, analyst_section, verify_claims, analyst_report,
+)
 from fanout_nodes import (
   dispatch_research_tasks,
   research_task_worker,
@@ -133,7 +136,19 @@ def build_agent_graph():
   )
   graph.add_node("research_type_router", research_type_router)
   graph.add_edge("intent_router", "research_type_router")
-  graph.add_edge("research_type_router", "research_planner")
+  graph.add_node("analyst_retrieve", analyst_retrieve)
+  graph.add_node("analyst_section", analyst_section)
+  graph.add_node("verify_claims", verify_claims)
+  graph.add_node("analyst_report", analyst_report)
+  graph.add_conditional_edges(
+    "research_type_router",
+    lambda state: "analyst_retrieve" if state["analysis_plan"] else "research_planner",
+    ["analyst_retrieve", "research_planner"],
+  )
+  graph.add_conditional_edges("analyst_retrieve", dispatch_sections, ["analyst_section", "analyst_report"])
+  graph.add_edge("analyst_section", "verify_claims")
+  graph.add_edge("verify_claims", "analyst_report")
+  graph.add_edge("analyst_report", END)
   graph.add_edge("research_planner", "evidence_reuse_checker")
   graph.add_edge("research_task_worker", "fan_in_gate")
   graph.add_conditional_edges(
