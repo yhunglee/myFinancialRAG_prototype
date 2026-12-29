@@ -56,3 +56,10 @@ def test_gaps_are_not_adjacent():
     result = asyncio.run(research({"question": "台積電近三季營收趨勢"}, db))
     assert "2025Q2" in result["final_answer"] and not result["sufficient"]
     assert "+20.00%" not in result["final_answer"]
+
+
+def test_health_route():
+    db = Local([row("2025Q4", 108, 45)])
+    result = asyncio.run(research({"question": "台積電財務健康分析"}, db))
+    assert "毛利率 45%" in result["final_answer"] and "ROE" in result["final_answer"]
+    assert not result["sufficient"]

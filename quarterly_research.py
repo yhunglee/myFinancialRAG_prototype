@@ -6,10 +6,12 @@ from decimal import Decimal, localcontext
 
 from entity_normalizer import StockEntityNormalizer
 from financial_analyst import select_sources, section_claim
-from financial_facts import extract_fact
+from financial_facts import LABELS, extract_fact
+from health_analysis import augment, health
 
 
 MODES = {
+    "health": r"健檢|財務健康|償債能力|營運效率|獲利能力|負債比率|流動比率|RO[AE](?![a-z])|financial health",
     "trend": r"趨勢|轉折|跨季|trend|(?:最近|過去|近)\s*[一二三四五六七八九十兩\d]+\s*季.*(?:走勢|分析)",
 }
 METRICS = {"revenue": "營收", "gross_margin": "毛利率"}
@@ -152,8 +154,19 @@ def analyze(ticker, periods, sources, question, plan):
     facts = {}
     for period in sorted(needed):
         contexts = sources.get(period) or [s for p in sorted(sources) if period < p <= periods[-1] for s in sources[p]]
-        facts[period] = facts_for(ticker, period, contexts, METRICS)
-    return trend(ticker, periods, facts, sources, question)
+        keys = LABELS if "health" in plan and sources.get(period) else METRICS
+        facts[period] = facts_for(ticker, period, contexts, keys)
+        if "health" in plan and sources.get(period):
+            facts[period].update(augment(ticker, period, sources[period], facts[period]))
+    lines, missing = [], []
+    if "trend" in plan:
+        lines, missing = trend(ticker, periods, facts, sources, question)
+    if "health" in plan:
+        for period in periods:
+            rows, gaps = health(ticker, period, facts[period], facts[shift(period, -1)])
+            lines.extend([f"### {ticker} {period}｜財務健檢", *rows])
+            missing.extend(f"{period} {x}" for x in gaps)
+    return lines, missing
 
 
 async def research(state, collection):
@@ -164,8 +177,9 @@ async def research(state, collection):
         return finish([], ["需指定單一可識別公司"])
     ticker = tickers[0]
     sources = await asyncio.to_thread(read_book, collection, ticker)
-    periods = window(question, max(sources, default=None))
+    plan = modes(question)
+    periods = window(question, max(sources, default=None), 4 if "trend" in plan else 1)
     if not periods:
         return finish([], ["無季報或期間不明；請用 YYYYQn，最多連續十二季"])
-    lines, missing = await asyncio.to_thread(analyze, ticker, periods, sources, question, modes(question))
+    lines, missing = await asyncio.to_thread(analyze, ticker, periods, sources, question, plan)
     return finish([f"資料期間：{periods[0]} 至 {periods[-1]}（依本機財報，非即時資料）", *lines], missing)
