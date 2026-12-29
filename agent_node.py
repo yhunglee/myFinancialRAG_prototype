@@ -357,6 +357,43 @@ def normalize_financial_value_to_million(
     f"Unsupported financial unit: {unit}"
   )
 
+def has_mixed_twd_usd(evidence: list[dict]) -> bool:
+  # 計畫只保留數量級，幣別須從原始答案辨識；單獨的 $ 不足以判斷。
+  text = "\n".join(item.get("answer") or "" for item in evidence)
+  twd = r"NT\$|(?<![A-Za-z])(?:TWD|NTD)(?![A-Za-z])|[台臺]幣|New Taiwan dollars?"
+  usd = r"US\$|(?<![A-Za-z])USD(?![A-Za-z])|美元|美金|U\.?S\.? dollars?"
+  return bool(re.search(twd, text, re.I) and re.search(usd, text, re.I))
+
+
+def align_currency_amounts(evidence: list[dict], operands: list[CalculationOperand]):
+  # 小模型可能先展開金額又保留 billion。僅在每份答案各有一筆明確金額、
+  # 且數量級能一對一配對時採用原文，避免用清單順序猜測公司。
+  if len(evidence) != 2 or operands[0].unit == operands[1].unit:
+    return operands
+
+  amounts = {}
+  for item in evidence:
+    text = item.get("answer") or ""
+    matches = re.findall(
+      rf"(?:NT\$|US\$|USD|TWD)\s*({FINANCIAL_NUMBER_PATTERN})\s*(million|billion)s?\b",
+      text, re.I,
+    )
+    if len(matches) != 1 or re.search(r"[-−(]\s*(?:NT\$|US\$|USD|TWD)", text, re.I):
+      return operands
+    number, unit = matches[0]
+    amounts[unit.lower()] = float(number.replace(",", ""))
+
+  if set(amounts) != {op.unit for op in operands}:
+    return operands
+  # 只修正明顯被放大的值，不覆蓋一般差異或負數。
+  return [
+    op.model_copy(update={"value": amounts[op.unit]})
+    if op.value in {amounts[op.unit] * scale for scale in (10**6, 10**9, 10**12)}
+    else op
+    for op in operands
+  ]
+
+
 def calculator(
   state: FinancialResearchState,
 ) -> dict:
@@ -484,8 +521,11 @@ def calculator(
 
   if plan.operation == 'difference' and len(plan.operands) == 2:
 
-    operand_a = plan.operands[0]
-    operand_b = plan.operands[1]
+    # 換算成百萬不等於換匯；未提供匯率與基準日，不可直接相減。
+    if has_mixed_twd_usd(evidence):
+      return {"calculation_required": True, "calculation_results": []}
+
+    operand_a, operand_b = align_currency_amounts(evidence, plan.operands)
 
     value_a  = normalize_financial_value_to_million(
       operand_a.value,
@@ -1969,6 +2009,8 @@ def report_writer(state: FinancialResearchState) -> dict:
 
   # 缺少必要的計算結果時，不讓模型自行補算未驗證的數字。
   if state.get("calculation_required") and not calculation_results:
+    if has_mixed_twd_usd(state.get("evidence", [])):
+      return {"final_answer": "資料同時包含新台幣與美元，無法直接計算差額。請先統一幣別。"}
     return {"final_answer": "目前無法確認差額，因為計算器未取得有效的計算結果。"}
 
   system_prompt = """
