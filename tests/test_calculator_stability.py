@@ -26,6 +26,7 @@ FIXED_EVIDENCE = [
     {
         "task_id": "task_1",
         "company": "台積電",
+        "metadata": [dict(ticker="2330", year=2025, quarter="Q4", chunk_index=0)],
         "period": "2025Q4",
         "topic": "營收",
         "answer": (
@@ -43,6 +44,7 @@ FIXED_EVIDENCE = [
     {
         "task_id": "task_2",
         "company": "聯發科",
+        "metadata": [dict(ticker="2454", year=2025, quarter="Q4", chunk_index=0)],
         "period": "2025Q4",
         "topic": "營收",
         "answer": (
@@ -53,7 +55,7 @@ FIXED_EVIDENCE = [
             (
                 "MediaTek Fourth Quarter 2025. "
                 "Unit: Millions of New Taiwan dollars.\n"
-                "Net Sales | 150,188"
+                "Metric | 4Q25\nNet Sales | 150,188"
             )
         ],
     },

@@ -191,6 +191,27 @@ def prepare(op, items, question):
   return items, years
 
 
+def verified_operand(item, extract):
+  answer = extract(item)
+  if "financial_fact" not in item:
+    # 純算式呼叫沒有財報來源，明確標示不可當作原文引用。
+    if "retrieved_contexts" in item or "metadata" in item:
+      raise ValueError("尚未驗證財報原文")
+    return {**answer, "origin": "answer_only"} if answer else None
+  fact = item["financial_fact"]
+  if not fact:
+    raise ValueError("找不到唯一可核對的財報原文")
+  value = Decimal(fact["value"])
+  unit, currency = fact["unit"], fact["currency"]
+  normalized = value if unit == "%" else normalize_financial_value_to_million(value, unit)
+  if (not answer or answer["currency"] != currency or answer["normalized_value"] != normalized
+      or (unit == "%") != (extract is rate_operand)):
+    raise ValueError("財報原文與回答的金額、單位或幣別不一致")
+  return {**answer, "value": value, "unit": unit, "normalized_value": normalized,
+          "source_text": fact["source"]["original_text"], "origin": "retrieved_context",
+          "financial_fact": fact}
+
+
 def calculate(op, evidence, ids, question=""):
   spec = OPERATIONS[op]
   try:
@@ -200,7 +221,7 @@ def calculate(op, evidence, ids, question=""):
       ctx.prec = 50
       items, years = prepare(op, [evidence[k] for k in ids], question)
       extract = rate_operand if op == "percentage_point_difference" else ground_operand
-      operands = [extract(i) for i in items]
+      operands = [verified_operand(i, extract) for i in items]
       if not all(operands):
         raise ValueError("需要明確的單一百分比" if extract is rate_operand else "每筆資料需有單一金額、單位與明確幣別")
       if len({x["currency"] for x in operands}) != 1:
@@ -228,7 +249,15 @@ def render(result):
   value = format(result["result"], ",f" if money else ",.2f")
   if op == "average" and result["result"].as_tuple().exponent < -6:
     value = format(result["result"], ",.6f")
-  parts = [f"{o['label']}：{o['source_text']}" for o in result["operands"]]
+  parts = []
+  for operand in result["operands"]:
+    fact = operand.get("financial_fact")
+    if fact:
+      source = fact["source"]
+      citation = f"{fact['ticker']} {source['document_period']}，chunk {source['chunk_index']}"
+      parts.append(f"{operand['label']}：{fact['value']} {fact['unit']}〔{citation}〕")
+    else:
+      parts.append(f"{operand['label']}：{operand['source_text']}")
   a, b = [format(o["normalized_value"], ",f") for o in result["operands"][:2]]
   formulas = {"difference": f"|{a} − {b}|", "growth_rate": f"({b} − {a}) ÷ {a} × 100%",
               "percentage_point_difference": f"|{a}% − {b}%|", "ratio": f"{a} ÷ {b}",

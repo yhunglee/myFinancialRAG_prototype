@@ -8,6 +8,7 @@ from financial_calculator import (
   normalize_financial_value_to_million, ordered_ids,
 )
 
+from financial_facts import extract_fact
 from agent_state import (
   FinancialResearchState,
   ResearchTaskState,
@@ -354,7 +355,7 @@ class CalculationPlan(BaseModel):
 def calculator(
   state: FinancialResearchState,
 ) -> dict:
-  """模型只選證據；金額與幣別一律由 Python 從答案取得。"""
+  """讓模型只選證據，金額由財報原文取得並核對答案。"""
   question = state["standalone_question"]
   evidence = {
     f"E{i}": {"evidence_id": f"E{i}", **{key: item.get(key) for key in
@@ -365,8 +366,11 @@ def calculator(
   # 已明確指定運算時由程式選公式；不把檢索順序當作分子、分母順序。
   raw = state.get("question") or question
   operation = detect(raw) or detect(question)  # 追問優先，避免把上一輪的指標當成本輪運算。
-  for item in evidence.values():
+  for item, original in zip(evidence.values(), state["evidence"]):
     item["company_key"] = normalize_company_for_reuse(item["company"])
+    # 重新核對本輪檢索內容，不能信任前一輪或重新生成答案留下的快取。
+    if "retrieved_contexts" in original or "metadata" in original:
+      item["financial_fact"] = extract_fact(original, item["company_key"])
   if operation in {"gross_margin", "operating_margin"} and len(evidence) == 1:
     # 使用者只查詢已揭露的利潤率時，直接保留原始百分比，不拿它再除一次。
     item = next(iter(evidence.values()))
@@ -427,7 +431,7 @@ def calculator(
   {question}
 
   Validated evidence:
-  {evidence}
+  {[{k: v for k, v in item.items() if k != 'financial_fact'} for item in evidence.values()]}
 
   Determine whether a supported calculation is required.
   """
@@ -1160,12 +1164,9 @@ def finalize_task_evidence(
   """
 
   task_evidence = state["task_evidence"]
-
-  return {
-    "evidence": [
-      task_evidence
-    ]
-  }
+  ticker = normalize_company_for_reuse(task_evidence.get("company"))
+  fact = extract_fact(task_evidence, ticker)
+  return {"evidence": [{**task_evidence, "financial_fact": fact}]}
 
 def prepare_task_retry(
   state: ResearchTaskState,
@@ -1777,6 +1778,7 @@ def answer_regenerator(state: FinancialResearchState) -> dict:
     """
     updated_item = item.copy()
     updated_item["answer"] = result.answer
+    updated_item["financial_fact"] = extract_fact(updated_item, normalize_company_for_reuse(updated_item.get("company")))
 
     regenerated_evidence.append(updated_item)
 
