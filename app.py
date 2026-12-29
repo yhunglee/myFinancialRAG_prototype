@@ -39,6 +39,7 @@ async def resume(thread):
 
 
 from agent_graph import build_agent_graph
+from investment_report import attachment
 
 agent_graph = build_agent_graph()
 
@@ -429,7 +430,12 @@ async def main(message: cl.Message):
   final_answer = final_state["final_answer"]
 
   verified = final_state.get("evidence", []) if final_state.get("sufficient") is True and final_answer else []
-  reply = cl.Message(content=final_answer, created_at=utc_now())
+  export = attachment(final_state)
+  elements = []
+  if export:
+    name, body = export
+    elements.append(cl.File(name=name, content=body, mime="text/markdown", display="inline"))
+  reply = cl.Message(content=final_answer, created_at=utc_now(), elements=elements)
   # 同一交易寫入答案與本輪證據，重新整理後即可續問。
   await history.save_step(reply.to_dict(), verified)
   reply.persisted = True

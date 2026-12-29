@@ -78,6 +78,8 @@ start_chainlit.bat
 
 ## Financial analyst
 
+Phase 12: `TSMC and MediaTek 2025Q4 investment research report` builds a cited Markdown report with a thesis, conditional bull/base/bear cases, risk, valuation and evidence gaps. Download the `.md` file from the current Chainlit response. The history stores the text, not a durable attachment. `.files/` is ignored by Git, not encrypted. To include pricing scenarios, use one company and append the Phase 10 parameters. Evidence confidence is a coverage heuristic, not a probability of gain.
+
 Phase 11: `TSMC autonomous research 2025Q4` plans local studies, inspects the latest requested filing, follows gaps back to available comparative periods, checks conflicts and tests the opposing case. Rule-based, bounded by the local filing inventory; not a web crawler.
 
 Phase 10: P/E, P/B and FCFE DCF. **Hypothetical inputs only**, not market quotes: `TSMC 2025Q4 valuation price=TWD120 shares=100000000 ttm_eps=TWD10 bvps=TWD20 fcfe=TWD1billion growth=4% discount=9% terminal=2% years=5 bear=1% bull=7% step=1%`. Supply annual equity cash flow, or explicitly opt into `fcfe=ttm_fcf` as a proxy.
@@ -412,7 +414,7 @@ The following capabilities are not yet implemented or are outside the current MV
 
 2. **Extend research routing**
 
-   * Expand analyst coverage to multiple companies, periods and additional metrics.
+   * Extend multi-company and multi-quarter research to more aliases, languages and non-calendar fiscal years.
 
 3. **Hybrid retrieval**
 
@@ -426,15 +428,11 @@ The following capabilities are not yet implemented or are outside the current MV
 
 5. **Additional deterministic financial tools**
 
-   * Ratio calculations
-   * Growth-rate calculations
-   * Percentage comparisons
-   * Multi-company numerical analysis
+   * Extend the existing ratios, growth, percentage-point and peer tools to FX-adjusted comparisons and restatements.
 
 6. **More advanced qualitative research**
 
-   * Fundamental analysis
-   * Management outlook analysis
+   * Broaden the existing fundamental and management checks to more statement layouts and sources.
    * Business and industry interpretation
 
 7. **Multi-hop Agentic RAG evaluation**
@@ -615,6 +613,10 @@ start_chainlit.bat
 
 ## 金融分析師
 
+Phase 12：在 Chainlit 提問 `台積電與聯發科 2025Q4 投資研究報告`，可下載含引文、正反論點、多空情境、風險、估值及證據缺口的 Markdown 報告。附件限本次連線，歷史保留文字。`.files/` 不進 Git，但不加密也不阻止雲端同步。估值情境請指定單一公司並附 Phase 10 參數。
+
+信心等級衡量資料覆蓋度，不是投資勝率。當季八個核心項目不足四項或缺營收、毛利率年增比較時為低；有缺口或項目未齊為中；全齊且無缺口才為高。未取得足夠行情與假設時不產生價格目標。研究模式走 `quarterly_research` 分支；跨季只使用不晚於指定終點的文件，依季度而非實際公告日期篩選，不可視為無前視偏差的回測資料。
+
 Phase 11：`自主研究台積電 2025Q4`。依公司數及問題規劃研究項目，先查本期，再依缺口及比較欄追加查核已收錄的基期，各季最多讀一次。衝突值排除，列正反證據及可推翻論點的條件。採有限規則，不會上網或無限重試。
 
 Phase 10：本益比、股價淨值比、股東現金流折現。**純假設示範，不是行情**：`台積電 2025Q4 估值 股價=TWD120 股數=1億股 近四季EPS=TWD10 每股淨值=TWD20 fcfe=TWD10億 growth=4% discount=9% terminal=2% years=5 bear=1% bull=7% step=1%`。年度 FCFE 非公司自由現金流；若要用近四季 FCF 代理需明示 `fcfe=ttm_fcf`。未提供市價時不猜填。
@@ -630,10 +632,10 @@ Phase 6：`台積電最近四季營收與毛利率趨勢及動能`，或 `台積
 在 Chainlit 輸入 `分析台積電 2025Q4 的營運表現、成長原因及風險`，或 `台積電 2025Q4 毛利率改善的原因是什麼？`。不需重建向量庫。
 
 - `research_type_router` 用中英文關鍵字區分量化、質化、混合問題。一般數值題沿用原本的查詢與計算流程。
-- 分析師模式限單一公司及單一季度。以公司和財報期間篩選 Chroma，讀取該季報片段後以 `Send` 平行處理各項目，再依問題順序彙整。
+- 原有單季歸因模式限單一公司及單一季度。以公司和財報期間篩選 Chroma，讀取該季報片段後以 `Send` 平行處理各項目，再依問題順序彙整。
 - 目前支援營收、毛利率、兩者的變動原因，以及明確的公司展望與風險敘述。數值使用 `extract_fact`，歸因以英文財報同句明示為主。逐項重新核對來源及數字並標示 chunk，部分原文附規則式中文解讀。
 - 營收及毛利率皆有可核對的歸因原文時，本機模型才會產生對照解讀。Python 逐句核對已知動因，再由同一模型以獨立請求覆核。通過才附上兩筆引用，否則保留原報告。詞彙表有限，可能略過正確解讀；同模型覆核仍可能誤判，不能取代原文查核。
-- 無法核對的項目標記證據不足，保留能回答的部分。沒有找到風險揭露不代表沒有風險。多期、同業分析、估值及投資建議不在本版範圍。
+- 無法核對的項目標記證據不足，保留能回答的部分。沒有找到風險揭露不代表沒有風險。跨季、同業、估值及報告請使用上方研究問法；不提供個人化買賣指令。
 
 ## 目前產品範圍
 
@@ -982,7 +984,7 @@ Python
 
 2. **擴充研究路由**
 
-   * 將分析師模式擴充到多公司、跨期及更多指標。
+   * 擴充既有多公司及跨季研究的別名、多語系與非曆年制財季支援。
 
 3. **Hybrid Retrieval**
 
@@ -997,15 +999,11 @@ Python
 
 5. **更多 Deterministic Financial Tools**
 
-   * Ratio
-   * Growth Rate
-   * Percentage Comparison
-   * 多公司數值分析
+   * 在比率、成長率、百分點及多公司比較上加入匯率與重編財報調整。
 
 6. **更完整的質化金融研究**
 
-   * Fundamental Analysis
-   * Management Outlook
+   * 擴充基本面與管理層展望支援的版型與資料來源。
    * 公司營運與產業解讀
 
 7. **Multi-hop Agentic RAG Evaluation**

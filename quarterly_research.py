@@ -14,6 +14,7 @@ from valuation_analysis import valuation
 
 
 MODES = {
+    "report": r"投資(?:研究|分析)?報告|研究報告|匯出報告|investment (?:research )?report|equity research report|export report",
     "auto": r"自主研究|深度研究|投資分析|長期投資|值得投資|反方論點|autonomous research|deep research|investment analysis",
     "valuation": r"估值|本益比|股價淨值比|合理價|現金流折現|valuation|DCF|(?<![a-z])p/?[eb](?![a-z])",
     "management": r"法說會|財測|管理層|風險分析|風險揭露|指引|earnings call|guidance|management outlook|risk analysis",
@@ -86,6 +87,10 @@ def facts_for(ticker, period, sources, keys):
 
 
 def cite(fact):
+    if "operands" in fact:
+        a, b = fact["operands"]
+        refs = list(dict.fromkeys(re.findall(r"〔[^〕]+〕", cite(a) + cite(b))))
+        return "（" + fact["formula"] + "）" + "".join(refs)
     src = fact["source"]
     indices = src.get("chunks", src.get("chunk_indices", [src["chunk_index"]]))
     return "".join(f'〔{fact["ticker"]} {src["document_period"]}，chunk {i}〕' for i in indices)
@@ -109,7 +114,29 @@ def change(now, prior):
 
 
 def display(fact):
+    if "operands" in fact:
+        return f'{Decimal(fact["value"]):.2f}%' + cite(fact)
     return f'{fact["currency"] or ""} {fact["value"]} {fact["unit"]}'.strip() + cite(fact)
+
+
+def derive_margins(book):
+    # 僅用同公司、同季、同幣別金額推算；不冒充財報原列百分率。
+    with localcontext() as ctx:
+        ctx.prec = 50
+        for period, row in book.items():
+            b = row.get("revenue")
+            if not b or not b["currency"] or amount(b) <= 0:
+                continue
+            for key, title in (("gross", "毛利"), ("operating", "營業利益")):
+                a = row.get(key)
+                metric = key + "_margin"
+                if (metric in row or not a or a["period"] != period or b["period"] != period
+                        or a["ticker"] != b["ticker"] or a["currency"] != b["currency"]
+                        or not {a["unit"], b["unit"]} <= {"million", "billion"}):
+                    continue
+                row[metric] = dict(ticker=a["ticker"], period=period, metric=metric,
+                                   value=str(amount(a) * 100 / amount(b)), unit="%", currency=None,
+                                   formula=title + " ÷ 營收", operands=[a, b])
 
 
 def trend(ticker, periods, facts, sources, question):
@@ -199,7 +226,7 @@ def analyze(ticker, periods, sources, question, plan, facts):
         lines.extend([f"### {ticker}｜管理層與風險（未檢出不代表不存在）", *rows])
         missing.extend(gaps)
     if "health" in plan:
-        for period in periods:
+        for period in (periods[-1:] if "report" in plan else periods):
             rows, gaps = health(ticker, period, facts[period], facts[shift(period, -1)])
             lines.extend([f"### {ticker} {period}｜財務健檢", *rows])
             missing.extend(f"{period} {x}" for x in gaps)
@@ -213,7 +240,8 @@ async def research(state, collection):
     entities = NORMALIZER.extract_entities_from_text(scope) or NORMALIZER.extract_entities_from_text(state.get("standalone_question", "") if scope == question else "")
     tickers = [e["canonical_ticker"] for e in entities]
     plan = modes(question)
-    auto = "auto" in plan
+    full = "report" in plan
+    auto = "auto" in plan or full
     lines, missing = [], []
     if auto:
         from autonomous_research import design, investigate, arguments, TASKS
@@ -221,6 +249,8 @@ async def research(state, collection):
             missing.append("未指定同業樣本，不推定產業地位")
         plan = design(plan, len(tickers))
         lines.append("**研究計畫**：" + " → ".join(TASKS[k] for k in plan) + " → 正反檢驗")
+        if full:
+            plan.append("report")
     if len(tickers) > 1 and "valuation" in plan and scope != question:
         return finish([], ["估值假設限單一公司，不可將同一組股價及股數套用到不同公司"])
     if not tickers or ("peer" in plan and len(tickers) < 2):
@@ -238,12 +268,16 @@ async def research(state, collection):
         facts = {}
         for t, (sources, values, trace, gaps) in zip(tickers, studies, strict=True):
             books[t], facts[t] = sources, values
+            derive_margins(values)
             lines.append(trace)
             missing.extend(gaps)
-            lines.extend(arguments(t, periods[-1], values))
+            if not full:
+                lines.extend(arguments(t, periods[-1], values))
     else:
         data = await asyncio.gather(*(asyncio.to_thread(collect, t, periods, books[t], plan) for t in tickers))
         facts = dict(zip(tickers, data, strict=True))
+        for values in data:
+            derive_margins(values)
     for ticker in tickers:
         report, gaps = analyze(ticker, periods, books[ticker], question, plan, facts[ticker])
         lines.extend(report)
@@ -253,4 +287,9 @@ async def research(state, collection):
         report, gaps = peers(facts, periods)
         lines.extend(report)
         missing.extend(gaps)
+    if full:
+        from investment_report import compose
+        result = finish([], missing)
+        result["final_answer"] = compose(periods, facts, lines, missing)
+        return result
     return finish([f"資料期間：{periods[0]} 至 {periods[-1]}（依本機財報，非即時資料）", *lines], missing)

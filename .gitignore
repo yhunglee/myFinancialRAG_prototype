@@ -6,5 +6,6 @@ chroma_db/*
 .env.*
 *.sqlite3
 *.sqlite3-*
+.files/
 *.db
 *.db-*
