@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import Literal
 from pydantic import BaseModel
 from openai import OpenAI
-from decimal import Decimal, getcontext
+from decimal import Decimal, getcontext, localcontext
 
 from agent_state import (
   FinancialResearchState,
@@ -315,25 +315,10 @@ class ReportResult(BaseModel):
   """
   final_answer: str
 
-class CalculationOperand(BaseModel):
-  label: str
-  value: float
-  unit: Literal[
-    "million",
-    "billion",
-    "百萬",
-    "億"
-  ]
-
 class CalculationPlan(BaseModel):
   calculation_required: bool
-
-  operation: Literal[
-    "none",
-    "difference",
-  ]
-
-  operands: list[CalculationOperand]
+  operation: Literal["none", "difference"]
+  evidence_ids: list[str]
 
 
 def normalize_financial_value_to_million(
@@ -357,74 +342,50 @@ def normalize_financial_value_to_million(
     f"Unsupported financial unit: {unit}"
   )
 
-def has_mixed_twd_usd(evidence: list[dict]) -> bool:
-  # 計畫只保留數量級，幣別須從原始答案辨識；單獨的 $ 不足以判斷。
-  text = "\n".join(item.get("answer") or "" for item in evidence)
-  twd = r"NT\$|(?<![A-Za-z])(?:TWD|NTD)(?![A-Za-z])|[台臺]幣|New Taiwan dollars?"
-  usd = r"US\$|(?<![A-Za-z])USD(?![A-Za-z])|美元|美金|U\.?S\.? dollars?"
-  return bool(re.search(twd, text, re.I) and re.search(usd, text, re.I))
+AMOUNT = re.compile(
+  rf"(?<![\d.,])({FINANCIAL_NUMBER_PATTERN})\s*(billions?|millions?|十億|億|百萬)(?![a-z])",
+  re.I,
+)
+TWD = re.compile(r"NT\$|(?<![A-Za-z])(?:TWD|NTD)(?![A-Za-z])|[台臺]幣|New Taiwan dollars?", re.I)
+USD = re.compile(r"US\$|(?<![A-Za-z])USD(?![A-Za-z])|美元|美金|U\.?S\.? dollars?", re.I)
 
 
-def align_currency_amounts(evidence: list[dict], operands: list[CalculationOperand]):
-  # 小模型可能先展開金額又保留 billion。僅在每份答案各有一筆明確金額、
-  # 且數量級能一對一配對時採用原文，避免用清單順序猜測公司。
-  if len(evidence) != 2 or operands[0].unit == operands[1].unit:
-    return operands
-
-  amounts = {}
-  for item in evidence:
-    text = item.get("answer") or ""
-    matches = re.findall(
-      rf"(?:NT\$|US\$|USD|TWD)\s*({FINANCIAL_NUMBER_PATTERN})\s*(million|billion)s?\b",
-      text, re.I,
-    )
-    if len(matches) != 1 or re.search(r"[-−(]\s*(?:NT\$|US\$|USD|TWD)", text, re.I):
-      return operands
-    number, unit = matches[0]
-    amounts[unit.lower()] = float(number.replace(",", ""))
-
-  if set(amounts) != {op.unit for op in operands}:
-    return operands
-  # 只修正明顯被放大的值，不覆蓋一般差異或負數。
-  return [
-    op.model_copy(update={"value": amounts[op.unit]})
-    if op.value in {amounts[op.unit] * scale for scale in (10**6, 10**9, 10**12)}
-    else op
-    for op in operands
-  ]
+def ground_operand(item: dict) -> dict | None:
+  """每筆已驗證答案須有唯一金額與明確幣別；不猜測多值、負號或會計括號。"""
+  text = item.get("answer") or ""
+  matches = list(AMOUNT.finditer(text))
+  currencies = [code for code, pattern in (("TWD", TWD), ("USD", USD)) if pattern.search(text)]
+  if len(matches) != 1 or len(currencies) != 1:
+    return None
+  match = matches[0]
+  prefix = USD.sub("", TWD.sub("", text[:match.start()])).rstrip()
+  if prefix.endswith(("-", "−", "(", "（", "負", "~", "至", "–", "～")):
+    return None
+  number, raw_unit = match.groups()
+  unit = raw_unit.lower().rstrip("s")
+  if unit == "十億":
+    unit = "billion"
+  value = Decimal(number.replace(",", ""))
+  return {
+    "evidence_id": item["evidence_id"], "task_id": item.get("task_id"),
+    "label": " ".join(str(item[k]) for k in ("company", "period", "topic") if item.get(k)) or item["evidence_id"],
+    "source_text": match.group(), "currency": currencies[0],
+    "value": value, "unit": unit,
+    "normalized_value": normalize_financial_value_to_million(value, unit),
+    "normalized_unit": "million",
+  }
 
 
 def calculator(
   state: FinancialResearchState,
 ) -> dict:
-  """
-  根據已驗證的 evidence，
-  判斷使用者問題是否需要進行 deterministic calculation。
-
-  MVP 第一版只支援:
-  - difference
-
-  LLM 只負責:
-  - 判斷是否需要計算
-  - 找出 operands
-  
-  Python 負責:
-  - 單位正規化
-  - 實際數學計算
-
-  """
-
+  """模型只選證據；金額與幣別一律由 Python 從答案取得。"""
   question = state["standalone_question"]
-  evidence = [
-    {
-        "task_id": item.get("task_id"),
-        "company": item.get("company"),
-        "period": item.get("period"),
-        "topic": item.get("topic"),
-        "answer": item.get("answer"),
-    }
-    for item in state["evidence"]
-  ]
+  evidence = {
+    f"E{i}": {"evidence_id": f"E{i}", **{key: item.get(key) for key in
+               ("task_id", "company", "period", "topic", "answer")}}
+    for i, item in enumerate(state["evidence"], 1)
+  }
 
   system_prompt = """
   You are a calculation planner for a financial research system.
@@ -433,9 +394,9 @@ def calculator(
   If the user asks for a numerical gap (including "what is the
   difference in revenue"), set calculation_required=true and
   operation="difference". The gap need not appear in the evidence:
-  the calculator will compute it. Use evidence only to extract the
-  two input values. If an input is missing, return the available
-  operands without changing the decision or inventing a value.
+  the calculator will compute it. Select two distinct evidence_ids
+  (e.g. ["E1", "E2"]) for the requested companies, periods and metric.
+  If evidence is missing, select only available IDs. Never output values.
 
   Currently supported operation:
   - difference
@@ -463,15 +424,10 @@ def calculator(
   1. A comparison does not automatically require arithmetic.
   2. Use only the supplied validated evidence.
   3. Do not use outside knowledge or invent financial values.
-  4. Preserve each operand's value and unit exactly as stated
-    in the evidence.
-  5. Do not perform the arithmetic yourself.
-  6. For difference, return one operand per requested value if available,
-     at most two. Different units are allowed.
-  7. If no supported calculation is required, return:
-    - calculation_required=false
-    - operation="none"
-    - operands=[]
+  4. Only copy evidence_ids from the supplied keys, never task_id.
+  5. Do not perform arithmetic.
+  6. When no calculation is required, return calculation_required=false,
+     operation="none", evidence_ids=[].
   """
 
   user_prompt = f"""
@@ -512,71 +468,31 @@ def calculator(
     plan.model_dump(),
   ) # debug
 
-  # 不需要計算
+  output = {"calculation_required": plan.calculation_required,
+            "calculation_results": [], "calculation_error": ""}
   if not plan.calculation_required:
-    return {
-      "calculation_required": False,
-      "calculation_results": []
-    }
+    return output
 
-  if plan.operation == 'difference' and len(plan.operands) == 2:
+  ids = plan.evidence_ids
+  if (plan.operation != "difference" or len(ids) != 2 or ids[0] == ids[1]
+      or any(key not in evidence for key in ids)):
+    return output
 
-    # 換算成百萬不等於換匯；未提供匯率與基準日，不可直接相減。
-    if has_mixed_twd_usd(evidence):
-      return {"calculation_required": True, "calculation_results": []}
-
-    operand_a, operand_b = align_currency_amounts(evidence, plan.operands)
-
-    value_a  = normalize_financial_value_to_million(
-      operand_a.value,
-      operand_a.unit,
-    )
-
-    value_b = normalize_financial_value_to_million(
-      operand_b.value,
-      operand_b.unit,
-    )
-
-    difference = abs(
-      value_a - value_b
-    )
-
-    result =  {
-      "operation": "difference",
-      "operand_a": {
-        "label": operand_a.label,
-        "value": operand_a.value,
-        "unit": operand_a.unit,
-        "normalized_value": value_a,
-        "normalized_unit": "million",
-      },
-
-      "operand_b": {
-        "label": operand_b.label,
-        "value": operand_b.value,
-        "unit": operand_b.unit,
-        "normalized_value": value_b,
-        "normalized_unit": "million",
-      },
-      "result": difference,
-      "unit": "million"
-    }
-
-    print(
-      "[Calculator] difference:",
-      result,
-    )
-
-    return {
-      "calculation_required": True,
-      "calculation_results": [result],
-    }
-
-  # 計畫不完整不代表使用者不需要計算，保留需求讓報告節點停止推算。
-  return {
-    "calculation_required": True,
-    "calculation_results": [],
-  }
+  # 隔離專案全域的六位精度，避免換算後相減遺失小數。
+  with localcontext() as ctx:
+    ctx.prec = 50
+    left, right = (ground_operand(evidence[key]) for key in ids)
+    if not left or not right:
+      output["calculation_error"] = "無法確認差額，請確認兩筆資料各有單一金額、單位與明確幣別。"
+    elif left["currency"] != right["currency"]:
+      output["calculation_error"] = "資料同時包含新台幣與美元，無法直接計算差額。請先統一幣別。"
+    else:
+      output["calculation_results"] = [{
+        "operation": "difference", "operand_a": left, "operand_b": right,
+        "result": abs(left["normalized_value"] - right["normalized_value"]),
+        "currency": left["currency"], "unit": "million",
+      }]
+  return output
 
 class ContextualizedQuestion(BaseModel):
   standalone_question: str
@@ -2009,9 +1925,7 @@ def report_writer(state: FinancialResearchState) -> dict:
 
   # 缺少必要的計算結果時，不讓模型自行補算未驗證的數字。
   if state.get("calculation_required") and not calculation_results:
-    if has_mixed_twd_usd(state.get("evidence", [])):
-      return {"final_answer": "資料同時包含新台幣與美元，無法直接計算差額。請先統一幣別。"}
-    return {"final_answer": "目前無法確認差額，因為計算器未取得有效的計算結果。"}
+    return {"final_answer": state.get("calculation_error") or "目前無法確認差額，因為計算器未取得有效的計算結果。"}
 
   system_prompt = """
   You are a financial research report writer for a RAG system.

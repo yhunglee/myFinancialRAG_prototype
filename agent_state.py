@@ -155,6 +155,7 @@ class FinancialResearchState(TypedDict):
   # calculator 使用
   calculation_required: bool
   calculation_results: list[dict]
+  calculation_error: str
 
   # report_writer 輸出
   final_answer: str
