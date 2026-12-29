@@ -208,6 +208,7 @@ Implemented Agentic RAG capabilities include:
 
    * Executes generated research tasks against the existing financial-report RAG pipeline.
    * Applies company and reporting-period metadata filters before vector retrieval.
+   * ✅ **LangGraph-native Fan-out / Fan-in (completed)**: `Send` dispatches independent research tasks to parallel `research_task_worker` branches. `fan_in_gate` checks the combined results before routing the next step.
    * Parallelized financial-report ResearchTasks with Python asyncio and worker threads, cutting research-stage latency by 32% and end-to-end latency by 24% versus sequential execution.
 
 
@@ -424,11 +425,7 @@ The following capabilities are not yet implemented or are outside the current MV
 
    * Evaluate retrieval and answer quality for questions requiring multiple pieces of evidence.
 
-8. **LangGraph-native fan-out / fan-in**
-
-   * Execute independent research tasks as graph-level parallel branches and aggregate their results.
-
-9. **Broader financial-report coverage**
+8. **Broader financial-report coverage**
 
    * Additional companies
    * Additional quarters
@@ -741,6 +738,7 @@ Report Writer
 
    * 使用既有財報 RAG Pipeline 執行 Research Tasks。
    * 在向量搜尋前依照公司與財報期間建立 Metadata Filter。
+   * ✅ **LangGraph 原生 Fan-out / Fan-in（已完成）**：透過 `Send` 將獨立研究任務分派給平行執行的 `research_task_worker`，由 `fan_in_gate` 檢查彙整結果並決定下一步。
    * 以 Python asyncio 與 worker thread 平行執行獨立財報 ResearchTask；在五次雙公司比較測試中，ResearchTask 平行執行階段相較於循序執行，平行執行的平均延遲降低時間約 32% ，端到端延遲降低約 24% 。
 
 5. **Evidence Checker**
@@ -976,11 +974,7 @@ Python
 
    * 驗證需要組合多份 Evidence 才能回答的問題品質。
 
-8. **LangGraph-native Fan-out / Fan-in**
-
-   * 將不同 Research Tasks 直接轉成 Graph 層級的平行分支，再統一彙整結果。
-
-9. **擴充財報 Knowledge Base**
+8. **擴充財報 Knowledge Base**
 
    * 更多公司
    * 更多季度
