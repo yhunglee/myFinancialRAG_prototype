@@ -124,7 +124,12 @@ def build_agent_graph():
 
   # 定義執行流程
   graph.add_edge(START, "contextualize_question")
-  graph.add_edge("contextualize_question", "intent_router")
+  # 已有完整的兩筆驗證資料時，簡短的計算追問不需要重新檢索。
+  graph.add_conditional_edges(
+    "contextualize_question",
+    lambda state: "calculator" if state.get("reuse_evidence") else "intent_router",
+    ["calculator", "intent_router"],
+  )
   graph.add_edge("intent_router", "research_planner")
   graph.add_edge("research_planner", "evidence_reuse_checker")
   graph.add_edge("research_task_worker", "fan_in_gate")

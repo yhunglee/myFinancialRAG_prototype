@@ -61,6 +61,13 @@ class RouterResult(BaseModel):
   periods: list[str]
   confidence: float
 
+# 只有不帶新公司、期間或指標的短追問才可直接沿用前一輪證據。
+SHORT_CALC = re.compile(
+  r"(?:那|那麼|請問)?(?:這兩期|兩者|兩期)?(?:的)?(?:成長率|增長率|差額|相差|差)"
+  r"(?:是|為)?(?:多少|呢)?[？?。]?"
+)
+
+
 def contextualize_question(
   state: FinancialResearchState,
 ) -> dict:
@@ -74,6 +81,11 @@ def contextualize_question(
   第一輪沒有對話歷史，
   不需要浪費一次 LLM
   """
+  prior = state.get("previous_validated_evidence") or []
+  if chat_history and len(prior) == 2 and SHORT_CALC.fullmatch(question.strip()):
+    labels = [" ".join(str(e.get(k) or "") for k in ("company", "period", "topic")) for e in prior]
+    return {"standalone_question": "、".join(labels) + "：" + question,
+            "reuse_evidence": True, "evidence": prior, "sufficient": True}
   if not chat_history:
     return {
       "standalone_question": question
@@ -376,6 +388,50 @@ def ground_operand(item: dict) -> dict | None:
   }
 
 
+def growth_period(value: str) -> tuple[int, int] | None:
+  match = re.fullmatch(r"(\d{4})年?(?:(?:Q|第)([1-4一二三四])季?)?", re.sub(r"\s", "", value or ""), re.I)
+  if not match:
+    return None
+  quarter = (match[2] or "0").translate(str.maketrans("一二三四", "1234"))
+  return int(match[1]), int(quarter)
+
+
+def calculate_growth(evidence: dict, question: str) -> dict:
+  """比較同一指標的兩期金額；基期由時間決定，不能依賴 fan-in 順序。"""
+  def reject(reason):
+    return {"calculation_required": True, "calculation_results": [],
+            "calculation_error": f"無法計算成長率：{reason}。"}
+
+  if len(evidence) != 2:
+    return reject("請指定同一家公司、同一指標的兩期金額")
+  items = list(evidence.values())
+  for key, normalize in (("company", normalize_company_for_reuse), ("topic", normalize_topic_for_reuse)):
+    values = [normalize(item.get(key)) for item in items]
+    if not values[0] or values[0] != values[1]:
+      return reject("需要相同公司及相同財務指標")
+  periods = [growth_period(item.get("period")) for item in items]
+  if not all(periods) or periods[0] == periods[1] or bool(periods[0][1]) != bool(periods[1][1]):
+    return reject("請指定兩個不同季度或兩個不同年度")
+  (start, base), (end, current) = sorted(zip(periods, items))
+  if re.search(r"年增|同比|YoY", question, re.I) and (end[0]-start[0], end[1]-start[1]) != (1, 0):
+    return reject("年增率需要前一年同期資料")
+  if re.search(r"季增|環比|QoQ", question, re.I) and (not start[1] or (end[0]-start[0])*4+end[1]-start[1] != 1):
+    return reject("季增率需要相鄰兩季資料")
+  with localcontext() as ctx:
+    ctx.prec = 50
+    a, b = ground_operand(base), ground_operand(current)
+    if not a or not b or a["currency"] != b["currency"]:
+      return reject("兩期都需要明確、同幣別的單一金額")
+    original = a["normalized_value"]
+    if original <= 0:
+      return reject("基期金額必須大於零")
+    rate = (b["normalized_value"] - original) * 100 / original
+    result = {"operation": "growth_rate", "operand_a": a, "operand_b": b,
+              "result": rate, "unit": "%", "base_period": base["period"],
+              "current_period": current["period"], "company": current["company"], "topic": current["topic"]}
+    return {"calculation_required": True, "calculation_results": [result], "calculation_error": ""}
+
+
 def calculator(
   state: FinancialResearchState,
 ) -> dict:
@@ -386,6 +442,10 @@ def calculator(
                ("task_id", "company", "period", "topic", "answer")}}
     for i, item in enumerate(state["evidence"], 1)
   }
+
+  # 成長率是衍生數值，文件只需提供兩期原始金額。
+  if re.search(r"成長率|增長率|年增率|季增率|growth rate", state.get("question") or question, re.I):
+    return calculate_growth(evidence, question)
 
   system_prompt = """
   You are a calculation planner for a financial research system.
@@ -537,6 +597,8 @@ def research_planner(state):
   9. For company comparisons, retrieve evidence for each company separately.
   10. Do not create a separate comparison task. Comparison will be performed later by the report writer.
   11. Keep the plan as small as possible while still answering the research goal.
+  12. For growth rates, retrieve the underlying monetary metric separately
+      for the base and current periods. Do not look up the computed rate.
   """
 
   user_prompt = f"""
@@ -814,6 +876,37 @@ def get_retrieval_top_k(
     MAX_TOP_K,
   )
 
+def comparative_revenue(task: dict):
+  """當期文件未建索引時，只採用同公司後續報告明列的比較期營收。"""
+  period = growth_period(task.get("period"))
+  ticker = normalize_company_for_reuse(task.get("company"))
+  if not period or not period[1] or not ticker or task.get("topic", "").lower() not in {"營收", "淨營收", "revenue", "net revenue"}:
+    return None
+  year, quarter = period
+  label = f"{quarter}Q{year % 100:02d}"
+  rows = rag_service.collection.get(
+    where={"$and": [{"ticker": ticker.split(".")[0]}, {"year": {"$in": [year, year+1]}}]},
+    where_document={"$contains": label}, include=["documents", "metadatas"],
+  )
+  # 僅接受同一句 Net revenue 的 from 金額及緊鄰的季度，不能拿主期金額代替。
+  pattern = re.compile(
+    rf"\bNet revenue was NT\$[\d,.]+ (?:billion|million)\b[^\n;]{{0,200}}?"
+    rf"\bfrom (NT\${FINANCIAL_NUMBER_PATTERN} (?:billion|million)) in {label}\b", re.I,
+  )
+  found = {}
+  for doc, meta in zip(rows["documents"], rows["metadatas"]):
+    report = growth_period(f"{meta['year']}{meta['quarter']}")
+    if not report or report <= period:
+      continue
+    for match in pattern.finditer(doc):
+      if not re.search(r"[.!?]\s", match.group()):
+        found[match[1]] = (match.group(), meta)
+  if len(found) != 1:
+    return None
+  amount, (quote, meta) = found.popitem()
+  return f"{task['company']} {task['period']} 營收為 {amount}。", quote, meta
+
+
 async def execute_research_task(
   task: dict,
   top_k: int,
@@ -852,6 +945,12 @@ async def execute_research_task(
       for metadatas in retrieved_metadata.values()
       for metadata in metadatas
     ]
+
+    if not context_list:
+      comparison = await asyncio.to_thread(comparative_revenue, task)
+      if comparison:
+        answer, quote, meta = comparison
+        context_list, metadata_list = [quote], [meta]
 
     sources = build_sources(
       metadata_list
@@ -1512,6 +1611,8 @@ def evidence_checker(state: FinancialResearchState) -> dict:
   Your job is to determine whether the retrieved evidence is sufficient
   to answer the original research question.
 
+  For a growth rate, the two underlying amounts suffice. The percentage
+  will be computed later and need not appear in either document.
   Evaluate ONLY the supplied research plan and retrieved evidence.
   Do not use outside knowledge.
   Do not invent financial facts.
@@ -1922,6 +2023,16 @@ def report_writer(state: FinancialResearchState) -> dict:
     "calculation_results",
     []
   )
+
+  if calculation_results and calculation_results[0]["operation"] == "growth_rate":
+    result = calculation_results[0]
+    a, b = result["operand_a"], result["operand_b"]
+    return {"final_answer": (
+      f"{result['company']} {result['topic']}從 {result['base_period']} 到 "
+      f"{result['current_period']} 的成長率為 {result['result']:.2f}%。"
+      f"（{a['currency']}，單位：百萬；計算式："
+      f"({b['normalized_value']:,f} − {a['normalized_value']:,f}) ÷ {a['normalized_value']:,f} × 100%）"
+    )}
 
   # 缺少必要的計算結果時，不讓模型自行補算未驗證的數字。
   if state.get("calculation_required") and not calculation_results:
