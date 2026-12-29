@@ -87,6 +87,9 @@ class FinancialResearchState(TypedDict):
   chat_history: list[dict]
 
 
+  research_type: Literal["quantitative", "qualitative", "hybrid"]
+  analysis_plan: list[str]
+
   # intent_router 輸出
   intent: str
   companies: list[str]

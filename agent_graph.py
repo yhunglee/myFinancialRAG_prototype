@@ -3,6 +3,7 @@ from __future__ import annotations
 from langgraph.graph import StateGraph, START, END
 
 from agent_state import FinancialResearchState
+from research_router import research_type_router
 from agent_node import (
   contextualize_question,
   intent_router,
@@ -130,7 +131,9 @@ def build_agent_graph():
     lambda state: "calculator" if state.get("reuse_evidence") else "intent_router",
     ["calculator", "intent_router"],
   )
-  graph.add_edge("intent_router", "research_planner")
+  graph.add_node("research_type_router", research_type_router)
+  graph.add_edge("intent_router", "research_type_router")
+  graph.add_edge("research_type_router", "research_planner")
   graph.add_edge("research_planner", "evidence_reuse_checker")
   graph.add_edge("research_task_worker", "fan_in_gate")
   graph.add_conditional_edges(
