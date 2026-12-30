@@ -1,5 +1,28 @@
 # Financial Report RAG Prototype for Taiwan and U.S. Equities
 
+## Cross-source research & evaluation / 跨來源研究與評測
+
+From the repository root, use Windows py313. First complete the original corpus and TWSE setup below. New commands:
+
+```bat
+python issuer_filings.py
+python issuer_index.py
+python filing_store.py .financial_data/issuers.json
+python external_finance.py --source all --start 2025-01
+python verify_issuers.py
+python gold_suite.py
+python gold_suite.py --check
+python architecture_bench.py
+python run_gold_graph.py --limit 6
+python run_gold_graph.py
+```
+
+- `issuer_filings.py --offline` rebuilds the 2023–25 main financial tables for ten issuers from local MOPS iXBRL. Q4 = annual minus nine months; missing publication dates exclude these rows from historical queries. SQLite stores the precise quarterly revenue; Chroma holds statement text, not all notes. Re-run both indexing commands after changing data.
+- `set RAG_FILING_STORE=1` before startup. Try `聯電 2023Q1 至 2025Q4 整合研究 營收`, `聯發科 2025Q4 整合研究 法說會：AI` or `台積電 2025Q4 整合研究 外部資料 總經 估值` in a new conversation. Use `截至 YYYY-MM-DD` with 整合研究 for an explicit cutoff. External snapshots are dated separately, not quarter-end values. FRED is not vintage data. Watch for individual source errors and check actual SQLite coverage.
+- 300 questions are generated locally from pinned issuer releases, calls and a 2026-12-30 TWSE snapshot. The build fails closed without the matching original market snapshot. Each of six groups has 50 cases, with shared source documents and templated questions, not independent held-out issuers. Calls with unknown posting date have null cutoff. The suite is distinct from `finance_judge.py --limit 51` on the older component benchmark.
+- `run_gold_graph.py` needs LM Studio `local_model` on localhost:1234 and an isolated process without RAG_AS_OF. It uses the original question and cutoff, never the reference answer as input, and resumes completed JSON cases under `.financial_data/gold-runs/`. Errors are retained; move individual failed files aside to retry. Start a fresh folder after code, SQLite snapshot or model changes. Numeric mentions, citations and refusal flags are diagnostics, **not** a semantic correctness score.
+- `architecture_bench.py` compares 24 revenue questions, not all 300. Naive uses unrestricted dense retrieval; advanced filters issuer/quarter and combines dense with BM25 via reciprocal rank fusion; agentic retries missing values with extra verified rows; financial_graph adds the explicit research route and uses LangGraph with SQLite and Chroma. First three are controlled retrieval pipelines sharing a verifier, not three general LLM agents. Different evidence budgets; latency includes query embedding where used. An abstention is not a fabricated amount.
+
 ## Financial corpus / 金融研究資料庫
 
 Run `python filing_store.py` from the repo in py313 with the multilingual MiniLM model cached, or pass a trusted JSON manifest path. SQLite stores revisions; Chroma stores normalized vectors. This isolated research index does not replace the existing chat index. Text PDFs and UTF-8 text are supported; verify complex tables separately.
