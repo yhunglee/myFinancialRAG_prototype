@@ -7,6 +7,7 @@ from research_router import research_type_router
 from quarterly_research import research, route, finish
 from filing_views import Snapshot
 import release_math
+import market_math
 import analyst_nodes
 from agent_node import (
   contextualize_question,
@@ -137,9 +138,11 @@ def build_agent_graph():
 
   def select_source(state):
     if (not state.get('reuse_evidence') and not state.get('chat_history')
-        and isinstance(getattr(analyst_nodes.rag_service, 'collection', None), Snapshot)
-        and release_math.intent(state['question'])):
-      return 'release_math'
+        and isinstance(getattr(analyst_nodes.rag_service, 'collection', None), Snapshot)):
+      if market_math.intent(state['question']):
+        return 'market_math'
+      if release_math.intent(state['question']):
+        return 'release_math'
     return route(state)
 
   def calculate_release(state):
@@ -149,6 +152,15 @@ def build_agent_graph():
       return finish([], [str(exc)])
     return finish([result], [])
 
+  def calculate_market(state):
+    try:
+      result = market_math.answer(market_math.intent(state['question']), analyst_nodes.rag_service.collection.as_of)
+    except ValueError as exc:
+      return finish([], [str(exc)])
+    return finish([result], [])
+
+  graph.add_node('market_math', calculate_market)
+  graph.add_edge('market_math', END)
   graph.add_node('release_math', calculate_release)
   graph.add_edge('release_math', END)
   graph.add_node("quarterly_research", quarterly_research)
@@ -158,7 +170,7 @@ def build_agent_graph():
   graph.add_conditional_edges(
     "contextualize_question",
     select_source,
-    ["release_math", "calculator", "intent_router", "quarterly_research"],
+    ["market_math", "release_math", "calculator", "intent_router", "quarterly_research"],
   )
   graph.add_node("research_type_router", research_type_router)
   graph.add_edge("intent_router", "research_type_router")

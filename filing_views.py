@@ -72,6 +72,7 @@ def snapshot_filter(revisions, where):
 class Snapshot:
     """同一研究程序固定一組版本；向量查詢與精確讀取使用相同限制。"""
     def __init__(self, store, as_of=None):
+        self.as_of = as_of
         self.index = store.index
         self.revisions = store.visible(as_of)
 

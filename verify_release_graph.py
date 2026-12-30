@@ -1,4 +1,4 @@
-"""只評估明確新聞稿查詢。題目與時間以外的標註僅在回答後使用。"""
+"""只評估明確新聞稿及市場數值查詢。題目與時間以外的標註僅在回答後使用。"""
 import asyncio
 import csv
 from collections import Counter
@@ -11,9 +11,10 @@ from time import perf_counter
 from filing_store import ROOT, open_store
 from filing_views import Snapshot
 from release_math import intent
+from market_math import intent as market_intent
 
 
-def verify(row, answer):
+def verify(row, answer, urls):
     first, *lines = answer.splitlines() or ['']
     expected = row['expected']
     match = re.search(r'：(-?\d+(?:\.\d+)?) (.+)。$', first)
@@ -29,8 +30,10 @@ def verify(row, answer):
         evidence = row['evidence'][operand['evidence_index']]
         if row['as_of'] and (not evidence['available_at'] or evidence['available_at']>row['as_of']):
             return False
-        m = re.fullmatch(r'\[(\d+) (\d{4}Q[1-4]) [^\]]+\]\((https://.+)\)：(-?\d+(?:\.\d+)?) (.+)',line)
-        if not m or (m[1],m[2],Decimal(m[4]),m[5]) != (operand['ticker'],operand['period'],Decimal(str(operand['value'])),operand['unit']):
+        m = re.fullmatch(r'\[(\d+) (\d{4}(?:Q[1-4]|-\d\d(?:-\d\d)?)) [^\]]+\]\((https://.+)\)：(-?\d+(?:\.\d+)?) (.+)',line)
+        if not m or m[3]!=urls.get(evidence['url'], evidence['url']):
+            return False
+        if (m[1],m[2],Decimal(m[4]),m[5]) != (operand['ticker'],operand['period'],Decimal(str(operand['value'])),operand['unit']):
             return False
     return True
 
@@ -43,20 +46,21 @@ async def main():
     graph = build_agent_graph()
     store = open_store()
     rows = json.loads((ROOT/'gold300.json').read_bytes())
+    urls = {d['path']:d['url'] for d in json.loads((ROOT/'manifest.json').read_bytes())}
     stats = Counter()
-    with (ROOT/'release-graph.csv').open('w',encoding='utf-8-sig',newline='') as file:
+    with (ROOT/'numeric-graph.csv').open('w',encoding='utf-8-sig',newline='') as file:
         writer = csv.writer(file)
         writer.writerow(['id','category','as_of','question','answer','reference','matched','seconds'])
         for row in rows:
             question = row['question']
-            if not intent(question):
+            if not (intent(question) or market_intent(question)):
                 continue
             analyst_nodes.rag_service.collection = Snapshot(store,row['as_of'])
             start = perf_counter()
             state = await graph.ainvoke({'question':question,'chat_history':[]})
             elapsed = perf_counter()-start
             answer = state['final_answer']
-            ok = state['sufficient'] and verify(row,answer)
+            ok = state['sufficient'] and verify(row,answer,urls)
             stats[row['category'],ok]+=1
             writer.writerow([row['id'],row['category'],row['as_of'],question,answer,row['reference'],ok,round(elapsed,5)])
             if not ok:
