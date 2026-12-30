@@ -14,6 +14,7 @@ from valuation_analysis import valuation
 
 
 MODES = {
+    'multi_source': r'整合研究|跨來源研究|交叉驗證|月營收.*(?:季報|法說)|(?:季報|法說).*月營收',
     'snapshot': r'TWSE\s*快照|證交所快照',
     'transcript_search': r'法說會逐字稿\s*[:：]',
     "report": r"投資(?:研究|分析)?報告|研究報告|匯出報告|investment (?:research )?report|equity research report|export report",
@@ -242,6 +243,9 @@ async def research(state, collection):
     entities = NORMALIZER.extract_entities_from_text(scope) or NORMALIZER.extract_entities_from_text(state.get("standalone_question", "") if scope == question else "")
     tickers = [e["canonical_ticker"] for e in entities]
     plan = modes(question)
+    if 'multi_source' in plan:
+        from multi_research import run
+        return finish(*await asyncio.to_thread(run, question, tickers, window))
     if 'snapshot' in plan or 'transcript_search' in plan:
         from research_sources import evidence_search
         return finish(*await asyncio.to_thread(evidence_search, question, tickers, collection, window))
