@@ -23,3 +23,12 @@ def test_explicit_sign_and_precision():
         assert compute('growth',[Decimal('1000001'),Decimal('1000000')]) == Decimal('0.0001')
         with pytest.raises(ValueError):
             compute('growth',[Decimal(12),Decimal(0)])
+
+def test_premise(monkeypatch):
+    import release_math as lib
+    q='台積電 2024Q2 的淨利為 1,234 百萬美元，請用此金額計算每股淨利。'
+    for valid in [q.replace('美元','新台幣'), q.replace('用此金額','用當季匯率換算後'), '本益比和每股盈餘如何計算？']:
+        assert lib.premise(valid) is None
+    monkeypatch.setattr(lib,'load',lambda *args:({'淨利':Decimal(1234)},'https://example.org'))
+    assert '並非美元' in lib.explain(None,lib.premise(q))
+    assert '並非美元' not in lib.explain(None,lib.premise(q.replace('1,234','12')))

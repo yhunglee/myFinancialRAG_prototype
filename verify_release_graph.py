@@ -10,7 +10,7 @@ from time import perf_counter
 
 from filing_store import ROOT, open_store
 from filing_views import Snapshot
-from release_math import intent
+from release_math import intent, premise
 from market_math import intent as market_intent
 
 
@@ -48,19 +48,27 @@ async def main():
     rows = json.loads((ROOT/'gold300.json').read_bytes())
     urls = {d['path']:d['url'] for d in json.loads((ROOT/'manifest.json').read_bytes())}
     stats = Counter()
-    with (ROOT/'numeric-graph.csv').open('w',encoding='utf-8-sig',newline='') as file:
+    with (ROOT/'verified-graph.csv').open('w',encoding='utf-8-sig',newline='') as file:
         writer = csv.writer(file)
         writer.writerow(['id','category','as_of','question','answer','reference','matched','seconds'])
         for row in rows:
             question = row['question']
-            if not (intent(question) or market_intent(question)):
+            if not (intent(question) or market_intent(question) or premise(question)):
                 continue
             analyst_nodes.rag_service.collection = Snapshot(store,row['as_of'])
             start = perf_counter()
             state = await graph.ainvoke({'question':question,'chat_history':[]})
             elapsed = perf_counter()-start
             answer = state['final_answer']
-            ok = state['sufficient'] and verify(row,answer,urls)
+            if row['refuse']:
+                ok = not state['sufficient'] and bool(state['missing_information']) and '無法' in answer
+                if row['expected']['reason']=='currency_mismatch':
+                    url = urls[row['evidence'][0]['url']]
+                    ok = ok and all(x in answer for x in [url,'並非美元','股數','新台幣百萬元',*row['tickers'],*row['periods']])
+                else:
+                    ok = ok and all(x in answer for x in ['本益比','未來','每股盈餘'])
+            else:
+                ok = state['sufficient'] and verify(row,answer,urls)
             stats[row['category'],ok]+=1
             writer.writerow([row['id'],row['category'],row['as_of'],question,answer,row['reference'],ok,round(elapsed,5)])
             if not ok:

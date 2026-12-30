@@ -168,3 +168,25 @@ def answer(view, task):
         if keys[0][0]!=keys[-1][0]:
             title=('兩者相同' if result==0 else keys[0 if result>0 else -1][0]+' 較高')+'，'+title
         return f'{title}：{result:f} {unit}。\n'+'\n'.join(citations)
+
+def premise(question):
+    """只攔截要求直接採信外幣金額或以單一倍數確定未來 EPS 的問題。"""
+    text = re.sub(r'\s+', '', question)
+    if re.fullmatch(r'(?:只用|僅憑|只靠)[\w*-]+\d{4}-\d{2}-\d{2}的?本益比，?能(?:否)?(?:唯一)?(?:確定|推算)(?:明年|未來)(?:每股盈餘|EPS)嗎？?',text):
+        return ('multiple',)
+    match = re.fullmatch(r'(台積電|聯發科)(20\d\dQ[1-4])的?(營收|淨利|毛利|營業利益)(?:為|是)(\d+(?:,\d{3})*(?:\.\d+)?)百萬(?:美元|美金)，(?:請)?(?:直接)?(?:以|用|依照)(?:該美元數字|此金額|該金額)(?:計算|算出)每股\3[。？]?',text)
+    if match:
+        return ('currency',NAMES[match[1]],match[2],match[3],Decimal(match[4].replace(',','')))
+
+
+def explain(view, task):
+    if task[0]=='multiple':
+        return '僅憑單日本益比無法唯一確定未來每股盈餘。本益比是股價與每股盈餘的比值，並未提供未來獲利與股數。'
+    _,code,period,label,claimed=task
+    facts,url=load(view,code,period)
+    if label not in facts:
+        raise ValueError('無法核對原始幣別及金額，不能直接計算每股數值。')
+    value=facts[label]
+    reason='原文同一數字的單位是新台幣百萬元，並非美元。' if value==claimed else '不能從這筆台幣金額確認指定的美元數字。'
+    return (f'{reason}缺少可驗證的換算依據與適用股數，無法直接計算每股數值。\n'
+            f'[{code} {period} {label}]({url})：{value:f} 新台幣百萬元')

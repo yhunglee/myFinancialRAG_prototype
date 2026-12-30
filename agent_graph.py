@@ -139,6 +139,8 @@ def build_agent_graph():
   def select_source(state):
     if (not state.get('reuse_evidence') and not state.get('chat_history')
         and isinstance(getattr(analyst_nodes.rag_service, 'collection', None), Snapshot)):
+      if release_math.premise(state['question']):
+        return 'check_premise'
       if market_math.intent(state['question']):
         return 'market_math'
       if release_math.intent(state['question']):
@@ -159,6 +161,15 @@ def build_agent_graph():
       return finish([], [str(exc)])
     return finish([result], [])
 
+  def check_premise(state):
+    try:
+      reason = release_math.explain(analyst_nodes.rag_service.collection, release_math.premise(state['question']))
+    except ValueError as exc:
+      reason = str(exc)
+    return finish([], [reason])
+
+  graph.add_node('check_premise', check_premise)
+  graph.add_edge('check_premise', END)
   graph.add_node('market_math', calculate_market)
   graph.add_edge('market_math', END)
   graph.add_node('release_math', calculate_release)
@@ -170,7 +181,7 @@ def build_agent_graph():
   graph.add_conditional_edges(
     "contextualize_question",
     select_source,
-    ["market_math", "release_math", "calculator", "intent_router", "quarterly_research"],
+    ["check_premise", "market_math", "release_math", "calculator", "intent_router", "quarterly_research"],
   )
   graph.add_node("research_type_router", research_type_router)
   graph.add_edge("intent_router", "research_type_router")
