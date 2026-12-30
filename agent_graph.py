@@ -4,7 +4,9 @@ from langgraph.graph import StateGraph, START, END
 
 from agent_state import FinancialResearchState
 from research_router import research_type_router
-from quarterly_research import research, route
+from quarterly_research import research, route, finish
+from filing_views import Snapshot
+import release_math
 import analyst_nodes
 from agent_node import (
   contextualize_question,
@@ -133,14 +135,30 @@ def build_agent_graph():
   async def quarterly_research(state):
     return await research(state, analyst_nodes.rag_service.collection)
 
+  def select_source(state):
+    if (not state.get('reuse_evidence') and not state.get('chat_history')
+        and isinstance(getattr(analyst_nodes.rag_service, 'collection', None), Snapshot)
+        and release_math.intent(state['question'])):
+      return 'release_math'
+    return route(state)
+
+  def calculate_release(state):
+    try:
+      result = release_math.answer(analyst_nodes.rag_service.collection, release_math.intent(state['question']))
+    except ValueError as exc:
+      return finish([], [str(exc)])
+    return finish([result], [])
+
+  graph.add_node('release_math', calculate_release)
+  graph.add_edge('release_math', END)
   graph.add_node("quarterly_research", quarterly_research)
   graph.add_edge("quarterly_research", END)
   graph.add_edge(START, "contextualize_question")
   # 已有完整的兩筆驗證資料時，簡短的計算追問不需要重新檢索。
   graph.add_conditional_edges(
     "contextualize_question",
-    route,
-    ["calculator", "intent_router", "quarterly_research"],
+    select_source,
+    ["release_math", "calculator", "intent_router", "quarterly_research"],
   )
   graph.add_node("research_type_router", research_type_router)
   graph.add_edge("intent_router", "research_type_router")

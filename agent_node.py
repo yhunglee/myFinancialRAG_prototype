@@ -1937,6 +1937,11 @@ def failure_report_writer(state: FinancialResearchState) -> dict:
     "final_answer": final_answer,
   }
 
+def unverified_report(message):
+  return dict(final_answer=message, sufficient=False, missing_information=[message],
+              failure_type="missing_evidence")
+
+
 def report_writer(state: FinancialResearchState) -> dict:
   """
   將已通過 evidence_checker 驗證的 Evidence
@@ -1963,7 +1968,7 @@ def report_writer(state: FinancialResearchState) -> dict:
 
   # 缺少必要的計算結果時，不讓模型自行補算未驗證的數字。
   if state.get("calculation_required") and not calculation_results:
-    return {"final_answer": state.get("calculation_error") or "目前無法確認差額，因為計算器未取得有效的計算結果。"}
+    return unverified_report(state.get("calculation_error") or "目前無法確認差額，因為計算器未取得有效的計算結果。")
 
   # 限定單一數值查詢；比較、原因分析與計算保留原有路由。
   if (len(evidence) == 1 and state.get("intent") == "single_company"
@@ -1974,8 +1979,10 @@ def report_writer(state: FinancialResearchState) -> dict:
     ticker = normalize_company_for_reuse(item.get("company"))
     if ((state.get("companies") and normalize_company_for_reuse(state["companies"][0]) != ticker)
         or (state.get("periods") and state["periods"][0] != item.get("period"))):
-      return {"final_answer": "檢索證據與指定公司或期間不一致，無法核對數值。"}
+      return unverified_report("檢索證據與指定公司或期間不一致，無法核對數值。")
     answer = direct_fact_answer(item, ticker)
+    if answer and '無法從財報原文唯一核對' in answer:
+      return unverified_report(answer)
     if answer is not None:
       return {"final_answer": answer}
 

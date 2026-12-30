@@ -107,6 +107,11 @@ def test_direct_report(monkeypatch, topic, doc, expected):
                  companies=["2330"], periods=["2025Q4"], intent="single_company")
     answer = nodes.report_writer(state)["final_answer"]
     assert expected in answer and "999" not in answer
+    if expected == "無法":
+        assert nodes.report_writer(state)["sufficient"] is False
+    for bad in (dict(state, periods=["2025Q3"]), dict(state, calculation_required=True)):
+        result = nodes.report_writer(bad)
+        assert not result["sufficient"] and result["missing_information"]
     if expected != "無法":
         assert "2330.TW 2025Q4，chunk 5" in answer
     assert "不一致" in nodes.report_writer(dict(state, periods=["2025Q3"]))["final_answer"]
