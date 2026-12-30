@@ -156,10 +156,11 @@ def build_agent_graph():
 
   def calculate_market(state):
     try:
-      result = market_math.answer(market_math.intent(state['question']), analyst_nodes.rag_service.collection.as_of)
+      contexts = []
+      result = market_math.answer(market_math.intent(state['question']), analyst_nodes.rag_service.collection.as_of, contexts=contexts)
     except ValueError as exc:
       return finish([], [str(exc)])
-    return finish([result], [])
+    return dict(finish([result], []), market_contexts=contexts)
 
   def check_premise(state):
     try:

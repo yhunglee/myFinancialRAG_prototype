@@ -45,7 +45,7 @@ def find(db, name, period, source, day):
     return fact,raw
 
 
-def answer(task, as_of=None, path=market.DEFAULT_DB):
+def answer(task, as_of=None, path=market.DEFAULT_DB, contexts=None):
     op,period,label,names=task
     day = as_of or market._today()
     if date.fromisoformat(day).isoformat()!=day or not path.is_file():
@@ -65,6 +65,8 @@ def answer(task, as_of=None, path=market.DEFAULT_DB):
         values.append(Decimal(str(v)))
         lines.append(f"[{f['ticker']} {p} {key} 觀測日{f['available_at']}]({f['source_url']})：{v} {u}")
     for fact,raw in rows:
+        if contexts is not None:
+            contexts.append(dict(text=json.dumps(raw,ensure_ascii=False),metadata=fact))
         if op=='monthly':
             unit='新台幣千元'
             prev=(date.fromisoformat(period+'-01')-timedelta(days=1)).isoformat()[:7]

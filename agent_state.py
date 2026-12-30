@@ -169,5 +169,6 @@ class FinancialResearchState(TypedDict):
   calculation_error: str
 
   # report_writer 輸出
+  market_contexts: list[dict]
   final_answer: str
 

@@ -26,3 +26,11 @@
 ## 全題生成流程
 
 啟動 `local_model` 後以獨立程序執行 `python run_gold_graph.py --run-label gemma4-e2b-16k`。模型、提示配置或推理參數更動時換標籤。新資料夾按題庫、各日可見文件、專案根目錄 Python、測試入口及其他 SQLite 主檔等隔離；請在資料庫停止寫入且 WAL 已合併後執行。不得合併改版前 16 碼資料夾與新版結果。錯誤題重試；已完成題核對題目、日期、類別與 ID 後續跑。輸出訊號不是 RAGAS 成績。完整 300 題生成結果及人工或裁判評分另計，不可用上述兩組測試相加替代。
+## 配對比較與五項 RAGAS
+
+請在 repo 根目錄執行，下列 RUN_KEY 使用生成程序印出的資料夾名稱，不含路徑。配置與分數皆需保留在本機。生成與評分共用 GPU 時，延遲不可當成單一服務的效能數據。
+
+1. 修正版先跑 `python run_gold_graph.py --run-label corrected-gemma4-16k --direct`，再以相同標籤去掉 `--direct` 續跑生成題。前者只選具明確規則的問題。全程凍結資料、程式及模型設定。
+2. 舊版先用 `git archive --format=zip --output=.financial_data/base.zip 1fcf92e -- "*.py"`，以 `python -m zipfile -e .financial_data/base.zip .financial_data/replay-1fcf92e` 解到乾淨目錄，`python -m RAGAS_folder.replay_baseline` 會核對檔案並用新版觀測器另跑舊圖。原先的舊答案未存檢索紀錄，不可把重跑取得的原文套用在原先的回答上。
+3. 分別執行 `python -m RAGAS_folder.score_graph RUN_KEY`，每題每個指標寫檢查點。評估實際回答（含錯誤拒答）；預期拒答另驗。實際取回的候選按版本輪取、最多五段，不是模型最後挑中的證據，也不等於全庫召回率。缺原文不算三項依賴原文的指標。裁判與生成使用同一個 local_model，Answer Relevancy 使用本機多語 MiniLM；更換裁判須另建結果目錄。單題先用 `--limit 1`。
+4. `python -m RAGAS_folder.paired_report BEFORE_KEY AFTER_KEY` 只比較同題有效數據，列各指標實際分母。`mentioned_number` 僅為有無出現數值，`refusal_signal` 只檢查拒答訊號。若裁判否決核對正確的數字，保留兩份結果，複查標準答案是否缺乏主詞、時間及口徑，不為了分數調整標準答案。

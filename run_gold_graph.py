@@ -13,6 +13,33 @@ from filing_store import open_store, ROOT
 from filing_views import Snapshot
 
 
+class TraceSnapshot(Snapshot):
+    """記錄資料層實際回傳的候選，不以參考引文填補未取回的資料。"""
+    def __init__(self, store, day):
+        super().__init__(store, day)
+        self.contexts = {}
+        self.day = day
+
+    def record(self, docs, metas):
+        for text, meta in zip(docs, metas, strict=True):
+            if self.day and (not meta.get('published') or meta['published']>self.day):
+                raise ValueError('out-of-snapshot evidence')
+            self.contexts.setdefault((meta['revision'],meta['chunk_index']),dict(text=text,metadata=meta))
+
+    def get(self, **kwargs):
+        rows=super().get(**kwargs)
+        if rows.get('documents') and rows.get('metadatas'):
+            self.record(rows['documents'],rows['metadatas'])
+        return rows
+
+    def query(self, **kwargs):
+        rows=super().query(**kwargs)
+        for docs, metas in zip(rows.get('documents') or [],rows.get('metadatas') or [],strict=True):
+            self.record(docs,metas)
+        return rows
+
+
+
 def signals(row, output):
     # 只記錄機器可判定的訊號；命中金額不能視同完整回答正確。
     answer = output['answer']
@@ -43,7 +70,7 @@ def run_key(raw, revisions, label, base=Path('.')):
     return fingerprint.hexdigest()[:20]
 
 
-async def main(limit, label='local_model'):
+async def main(limit, label='local_model', direct=False):
     if os.getenv('RAG_AS_OF'):
         raise ValueError('請在無外部時限的獨立程序執行，各題自行套用截止日')
     os.environ['RAG_FILING_STORE']='1'
@@ -64,6 +91,10 @@ async def main(limit, label='local_model'):
     groups = list(dict.fromkeys(r['category'] for r in suite))
     ordered = [r for block in zip(*[[row for row in suite if row['category']==group] for group in groups],strict=True) for r in block]
     total = Counter()
+    print('RUN_FOLDER',folder,flush=True)
+    if direct:
+        import release_math, market_math
+        ordered=[r for r in ordered if any(fn(r['question']) for fn in (release_math.intent,release_math.premise,market_math.intent))]
     for i,row in enumerate(ordered[:limit],1):
         dest = folder/(row['id']+'.json')
         if dest.exists():
@@ -73,14 +104,15 @@ async def main(limit, label='local_model'):
             if 'error' not in saved:
                 total['cached']+=1
                 continue
-        if not any(m['id']=='local_model' for m in requests.get('http://127.0.0.1:1234/v1/models',timeout=10).json()['data']):
+        if not direct and not any(m['id']=='local_model' for m in requests.get('http://127.0.0.1:1234/v1/models',timeout=10).json()['data']):
             raise RuntimeError('missing local_model')
         day = row['as_of']
         if day:
             os.environ['RAG_AS_OF'] = day
         else:
             os.environ.pop('RAG_AS_OF',None)
-        agent_node.rag_service.collection = Snapshot(store,day)
+        view = TraceSnapshot(store,day)
+        agent_node.rag_service.collection = view
         start = perf_counter()
         try:
             state = await graph.ainvoke(fixture.create_initial_state(row['question']))
@@ -90,6 +122,7 @@ async def main(limit, label='local_model'):
             out = dict(answer=answer,sufficient=state.get('sufficient',False),intent=state.get('intent'),
                        calculations=[x['operation'] for x in state.get('calculation_results',[])],
                        gaps=state.get('missing_information',[]))
+            out['contexts']=list(view.contexts.values()) + state.get('market_contexts',[])
             out.update(signals(row,out))
             total['answered']+=1
         except Exception as exc:
@@ -111,5 +144,6 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--limit',type=int,default=300)
     parser.add_argument('--run-label',default='local_model')
+    parser.add_argument('--direct',action='store_true')
     args=parser.parse_args()
-    raise SystemExit(asyncio.run(main(args.limit,args.run_label)))
+    raise SystemExit(asyncio.run(main(args.limit,args.run_label,args.direct)))
