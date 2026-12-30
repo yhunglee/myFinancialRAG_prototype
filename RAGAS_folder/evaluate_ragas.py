@@ -120,7 +120,7 @@ def normalize_samples(data: list[dict]) -> list[dict]:
 # Judge LLM
 # ==========================================
 
-def create_judge_llm():
+def create_judge_llm(*, max_tokens=4096):
   client = AsyncOpenAI(
     base_url=LM_STUDIO_BASE_URL,
     api_key="lm-studio",
@@ -160,7 +160,7 @@ def create_judge_llm():
     # Developer -> Inference 設定控制。
     # 必須停用 thinking，否則 RAGAS 的 structured output
     # 容易因 reasoning 消耗大量 output tokens 而被截斷。
-    max_tokens=4096,
+    max_tokens=max_tokens,
   )
 
   return judge_llm

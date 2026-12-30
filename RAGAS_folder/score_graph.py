@@ -34,9 +34,13 @@ def metrics():
             return encoder.encode(texts,normalize_embeddings=True).tolist()
     factory.JUDGE_MODEL='local_model'
     llm=factory.create_judge_llm()
-    return dict(faithfulness=m.Faithfulness(llm=llm), factual_correctness=m.FactualCorrectness(llm=llm),
+    def build(llm):
+        return dict(faithfulness=m.Faithfulness(llm=llm), factual_correctness=m.FactualCorrectness(llm=llm),
                 answer_relevancy=m.AnswerRelevancy(llm=llm,embeddings=LocalEncoder()),
                 context_recall=m.ContextRecall(llm=llm),context_precision=m.ContextPrecision(llm=llm))
+    judges=build(llm)
+    judges['extended']=build(factory.create_judge_llm(max_tokens=8192))
+    return judges
 
 
 def sample(row, result):
@@ -63,6 +67,31 @@ def save(path,obj):
     temp=path.with_suffix('.tmp')
     temp.write_text(json.dumps(obj,ensure_ascii=False,allow_nan=False),encoding='utf8')
     temp.replace(path)
+
+
+def score_one(record,name,judges,kwargs):
+    # 僅對明確截斷增加輸出預算，不重抽低分、改寫回答或刪去證據。
+    previous=record['errors'].get(name,'')
+    if previous:
+        record.setdefault('history',{}).setdefault(name,[]).append(previous)
+    for budget in (4096,8192):
+        if budget==4096 and previous.startswith('IncompleteOutputException:'):
+            continue
+        judge=judges[name] if budget==4096 else judges['extended'][name]
+        record.setdefault('token_limits',{})[name]=budget
+        try:
+            value=float(judge.score(**kwargs).value)
+            if not math.isfinite(value):
+                raise ValueError('nonfinite')
+            record['scores'][name]=value
+            record['errors'].pop(name,None)
+            return
+        except Exception as exc:
+            error=type(exc).__name__+': '+str(exc)[:200]
+            record['errors'][name]=error
+            if budget==8192 or not error.startswith('IncompleteOutputException:'):
+                return
+            record.setdefault('history',{}).setdefault(name,[]).append(error)
 
 
 def evaluate(folder, judges, limit):
@@ -92,14 +121,7 @@ def evaluate(folder, judges, limit):
             if 'retrieved_contexts' in fields and not data['retrieved_contexts']:
                 record['errors'][name]='missing_context'
             else:
-                try:
-                    value=float(judges[name].score(**{k:data[k] for k in fields}).value)
-                    if not math.isfinite(value):
-                        raise ValueError('nonfinite')
-                    record['scores'][name]=value
-                    record['errors'].pop(name,None)
-                except Exception as exc:
-                    record['errors'][name]=type(exc).__name__+': '+str(exc)[:200]
+                score_one(record,name,judges,{k:data[k] for k in fields})
             save(dest,record)
         summary.append(dict(id=row['id'],category=row['category'],contexts=len(data['retrieved_contexts']),**record['scores']))
         print(row['id'],record['scores'],record['errors'],flush=True)
@@ -127,6 +149,6 @@ if __name__=='__main__':
         parser.error('無效的執行目錄或題數')
     judges=metrics()
     if args.init_only:
-        print('initialized',list(judges))
+        print('initialized',list(FIELDS),'extended',list(judges['extended']))
     else:
         raise SystemExit(evaluate(folder,judges,args.limit))
