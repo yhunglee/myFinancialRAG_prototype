@@ -6,6 +6,7 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import re
 from time import perf_counter
 from filing_store import open_store, ROOT
@@ -26,7 +27,23 @@ def signals(row, output):
     return result
 
 
-async def main(limit):
+def run_key(raw, revisions, label, base=Path('.')):
+    # 自動隔離程式與資料改版；本機模型別名不變時以 label 區分模型或參數。
+    fingerprint=sha256(raw)
+    fingerprint.update(json.dumps([revisions,label],sort_keys=True).encode())
+    inputs=sorted(base.glob('*.py'))+[base/'tests/test_calculator_integration.py']
+    inputs.extend(sorted((base/'.financial_data').glob('*.sqlite3')))
+    for path in inputs:
+        if path.name=='filings.sqlite3':
+            continue  # 已依各題可見版本識別，避免其他非文件寫入使續跑失效。
+        fingerprint.update(path.relative_to(base).as_posix().encode())
+        with path.open('rb') as f:
+            for block in iter(lambda:f.read(1048576),b''):
+                fingerprint.update(block)
+    return fingerprint.hexdigest()[:20]
+
+
+async def main(limit, label='local_model'):
     if os.getenv('RAG_AS_OF'):
         raise ValueError('請在無外部時限的獨立程序執行，各題自行套用截止日')
     os.environ['RAG_FILING_STORE']='1'
@@ -41,7 +58,8 @@ async def main(limit):
     store = open_store()
     raw = (ROOT/'gold300.json').read_bytes()
     suite = json.loads(raw)
-    folder = ROOT/'gold-runs'/sha256(raw+str(store.visible()).encode()).hexdigest()[:16]
+    revisions = {day or 'current':store.visible(day) for day in {r['as_of'] for r in suite}}
+    folder = ROOT/'gold-runs'/run_key(raw,revisions,label)
     folder.mkdir(exist_ok=True,parents=True)
     groups = list(dict.fromkeys(r['category'] for r in suite))
     ordered = [r for block in zip(*[[row for row in suite if row['category']==group] for group in groups],strict=True) for r in block]
@@ -49,8 +67,12 @@ async def main(limit):
     for i,row in enumerate(ordered[:limit],1):
         dest = folder/(row['id']+'.json')
         if dest.exists():
-            total['cached']+=1
-            continue
+            saved=json.loads(dest.read_bytes())
+            if any(saved[k]!=row[k] for k in ('id','question','category','as_of')):
+                raise ValueError(f'結果與題目不符：{dest}')
+            if 'error' not in saved:
+                total['cached']+=1
+                continue
         if not any(m['id']=='local_model' for m in requests.get('http://127.0.0.1:1234/v1/models',timeout=10).json()['data']):
             raise RuntimeError('missing local_model')
         day = row['as_of']
@@ -88,4 +110,6 @@ async def main(limit):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--limit',type=int,default=300)
-    raise SystemExit(asyncio.run(main(parser.parse_args().limit)))
+    parser.add_argument('--run-label',default='local_model')
+    args=parser.parse_args()
+    raise SystemExit(asyncio.run(main(args.limit,args.run_label)))
