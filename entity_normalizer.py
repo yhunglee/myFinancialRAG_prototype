@@ -83,6 +83,15 @@ class StockEntityNormalizer:
       2. 自動建立反向對照表 (Alias -> Canonical Ticker)
       例如: "gg" -> "2330.TW", "發哥" -> "2454.TW"
     """
+    for code, name, aliases in (
+        ('2303', '聯電', ['聯華電子', 'UMC']), ('3711', '日月光投控', ['日月光', 'ASEH']),
+        ('2379', '瑞昱', ['Realtek']), ('3034', '聯詠', ['Novatek']),
+        ('3661', '世芯-KY', ['世芯', 'Alchip']), ('3443', '創意', ['創意電子', 'GUC']),
+        ('6239', '力成', ['力成科技', 'Powertech Technology']), ('6415', '矽力*-KY', ['矽力', '矽力-KY', 'Silergy']),
+    ):
+      symbol = code + '.TW'
+      self.stock_database[symbol] = dict(canonical_ticker=symbol, formal_name=name,
+                                         market='TW', aliases=[name, code, *aliases])
     self.alias_to_ticker: Dict[str, str] = {}
     self._build_reverse_index()
 
@@ -129,7 +138,10 @@ class StockEntityNormalizer:
     text_lower = text.lower()
     for alias in sorted_aliases:
       # 使用邊界或包含判斷(中文直接包含，英文用詞邊界判斷)
-      if alias.isascii():
+      if alias in ('創意', '力成'):
+        # 常用詞需有財務上下文，避免把「創意寫作」「努力成長」當成公司。
+        is_matched = re.search(rf'(?<!努){alias}(?!寫作|設計|長)(?=.*(?:營收|股|財|季|年|獲利|快照|20\d{{2}}|eps|毛利|比較|法說))', text_lower)
+      elif alias.isascii():
         is_matched = re.search(
           rf'\b{re.escape(alias)}\b',
           text_lower
