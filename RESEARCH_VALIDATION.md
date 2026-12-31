@@ -34,3 +34,10 @@
 2. 舊版先用 `git archive --format=zip --output=.financial_data/base.zip 1fcf92e -- "*.py"`，以 `python -m zipfile -e .financial_data/base.zip .financial_data/replay-1fcf92e` 解到乾淨目錄，`python -m RAGAS_folder.replay_baseline` 會核對檔案並用新版觀測器另跑舊圖。原先的舊答案未存檢索紀錄，不可把重跑取得的原文套用在原先的回答上。
 3. 分別執行 `python -m RAGAS_folder.score_graph RUN_KEY`，每題每個指標寫檢查點。評估實際回答（含錯誤拒答）；預期拒答另驗。實際取回的候選按版本輪取、最多五段，不是模型最後挑中的證據，也不等於全庫召回率。缺原文不算三項依賴原文的指標。裁判與生成使用同一個 local_model，Answer Relevancy 使用本機多語 MiniLM；更換裁判須另建結果目錄。單題先用 `--limit 1`。
 4. `python -m RAGAS_folder.paired_report BEFORE_KEY AFTER_KEY` 只比較同題有效數據，列各指標實際分母。`mentioned_number` 僅為有無出現數值，`refusal_signal` 只檢查拒答訊號。若裁判否決核對正確的數字，保留兩份結果，複查標準答案是否缺乏主詞、時間及口徑，不為了分數調整標準答案。
+## 同題四策略與原文核對
+
+在 Windows py313 根目錄啟動本機 `local_model`（Gemma 4 E2B IT、16384 context），離線 embedding，使用全新標籤執行 `python -m RAGAS_folder.matrix --label p20b`。相同環境及標籤可續跑。`python -m RAGAS_folder.matrix_report p20b` 同時列各自已完成及交集，未滿四組各 300 題回傳非零。重跑裁判可用 `python -m RAGAS_folder.score_graph matrix-p20b-financial`。評估時金融圖的 SQL 與直接計算能力是策略的一部分，不是同工具預算的純檢索實驗。
+
+- naive：日期內全庫向量前五；advanced：問題解析篩選、候選 20 中 BM25 與向量排名融合取五；agentic：增加缺季補查、各期首筆保障及單季歸因鄰片擴展。前三者共用問答提示，純文件型基線無結構化市場工具。financial：實際 LangGraph、日期快照、TWSE、財務公式與原文驗證。非舊版 24 題測試的直接擴樣。
+- 單季具名法說會或新聞稿問題先依發行人、季度、文件類別檢索，跨公司合作問題以文件主體為準。只補同版同頁相鄰且重疊 120 字相符的文字。模型選段與摘錄須能核回該段，否則拒答。引文存在不保證因果正確或講者可靠，仍需逐筆評估。命中完整參考引文不等於回答正確。
+- 逐題記錄 Chroma 讀取數與成功的 OpenAI SDK 呼叫用量。不包含 embedding、裁判、失敗呼叫成本。每次取樣後等待 0.5 秒，nvidia-smi 數字為整張卡已用 MiB，不是單程序獨占或絕對峰值；短題沒有樣本時留空。延遲不含初始載入。此測試會暫時包裝 SDK，限獨立程序使用。

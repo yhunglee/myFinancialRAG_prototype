@@ -122,7 +122,7 @@ async def main(limit, label='local_model', direct=False):
             out = dict(answer=answer,sufficient=state.get('sufficient',False),intent=state.get('intent'),
                        calculations=[x['operation'] for x in state.get('calculation_results',[])],
                        gaps=state.get('missing_information',[]))
-            out['contexts']=list(view.contexts.values()) + state.get('market_contexts',[])
+            out['contexts']=state.get('focused_contexts', list(view.contexts.values()) + state.get('market_contexts',[]))
             out.update(signals(row,out))
             total['answered']+=1
         except Exception as exc:

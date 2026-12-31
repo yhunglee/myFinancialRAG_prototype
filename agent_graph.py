@@ -8,6 +8,7 @@ from quarterly_research import research, route, finish
 from filing_views import Snapshot
 import release_math
 import market_math
+import focused_evidence
 import analyst_nodes
 from agent_node import (
   contextualize_question,
@@ -139,6 +140,8 @@ def build_agent_graph():
   def select_source(state):
     if (not state.get('reuse_evidence') and not state.get('chat_history')
         and isinstance(getattr(analyst_nodes.rag_service, 'collection', None), Snapshot)):
+      if focused_evidence.scope(state['question']):
+        return 'focused_call'
       if release_math.premise(state['question']):
         return 'check_premise'
       if market_math.intent(state['question']):
@@ -171,6 +174,20 @@ def build_agent_graph():
 
   graph.add_node('check_premise', check_premise)
   graph.add_edge('check_premise', END)
+  def focused_call(state):
+    from agent_node import client, MODEL_NAME
+    service = analyst_nodes.rag_service
+    q = state['question']
+    vec = service.embedding_model.encode([q], normalize_embeddings=True)[0].tolist()
+    pairs = focused_evidence.retrieve(service.collection, focused_evidence.scope(q), vec)
+    try:
+      result = finish([focused_evidence.respond(q, pairs, client, MODEL_NAME)], [])
+    except ValueError as exc:
+      result = finish([], [str(exc)])
+    return dict(result, focused_contexts=[dict(text=t,metadata=m) for t,m in pairs])
+
+  graph.add_node('focused_call', focused_call)
+  graph.add_edge('focused_call', END)
   graph.add_node('market_math', calculate_market)
   graph.add_edge('market_math', END)
   graph.add_node('release_math', calculate_release)
@@ -182,7 +199,7 @@ def build_agent_graph():
   graph.add_conditional_edges(
     "contextualize_question",
     select_source,
-    ["check_premise", "market_math", "release_math", "calculator", "intent_router", "quarterly_research"],
+    ["focused_call", "check_premise", "market_math", "release_math", "calculator", "intent_router", "quarterly_research"],
   )
   graph.add_node("research_type_router", research_type_router)
   graph.add_edge("intent_router", "research_type_router")
