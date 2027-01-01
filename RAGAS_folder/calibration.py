@@ -19,8 +19,10 @@ RUBRIC = {
 }
 
 
-def population():
-    folder = ROOT / "gold-runs" / RUN
+def population(run=RUN, *, used=False):
+    folder = ROOT / "gold-runs" / run
+    if not folder.is_dir() or folder.resolve().parent != (ROOT / "gold-runs").resolve():
+        raise ValueError("無效實驗目錄")
     rows = json.loads((ROOT / "gold300.json").read_bytes())
     if len({r["id"] for r in rows}) != len(rows):
         raise ValueError("重複題號")
@@ -29,8 +31,8 @@ def population():
         if row["refuse"]:
             continue
         # read 驗證裁判輸入摘要；sample 重建同樣的五段預算，不載入模型。
-        result = read(folder, row)
-        data = sample(row, result) if result else None
+        result = read(folder, row, used=used)
+        data = sample(row, result, used=used) if result else None
         if not data:
             raise ValueError(f"缺少可評回答：{row['id']}")
         cases[row["id"]] = (row["category"], dict(as_of=row["as_of"], **data), result["scores"])
@@ -118,10 +120,18 @@ def main():
     parser.add_argument("action", choices=["export", "compare"])
     parser.add_argument("form", type=Path)
     parser.add_argument("--per-category", type=int, default=5)
+    parser.add_argument("--run", default=RUN)
+    parser.add_argument("--used", action="store_true")
+    parser.add_argument("--exclude-p21", action="store_true")
     parser.add_argument("--seed", type=int, default=21)
     args = parser.parse_args()
     try:
-        cases = population()
+        cases = population(args.run, used=args.used)
+        if args.exclude_p21:
+            # 用舊版盲碼排除已看題目，避免把重複標註當成新抽樣。
+            _, prior = build(population(), 5, 21)
+            cases = {qid: v for qid, v in cases.items()
+                     if sha256(f'21:{qid}'.encode()).hexdigest()[:16] not in prior}
         form, key = build(cases, args.per_category, args.seed)
         if args.action == "export":
             with args.form.open("x", encoding="utf8") as file:
@@ -130,6 +140,7 @@ def main():
         else:
             review = load_review(args.form.read_text(encoding="utf-8-sig"))
             report = compare(form, key, review)
+            report.update(run=args.run, evidence="used" if args.used else "round_robin")
             print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

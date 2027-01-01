@@ -43,7 +43,7 @@ def metrics():
     return judges
 
 
-def sample(row, result):
+def sample(row, result, *, used=False):
     if any(row[k]!=result[k] for k in ('id','question','category','as_of')):
         raise ValueError('題目、分類或截止日不符')
     if row['refuse'] or result.get('error') or not result.get('answer'):
@@ -60,6 +60,9 @@ def sample(row, result):
     # 16k 視窗內採固定五段預算，各來源輪流取原始傳回順序，不依標準答案挑段。
     from itertools import zip_longest
     texts=[text for batch in zip_longest(*groups.values()) for text in batch if text][:5]
+    if used:
+        from RAGAS_folder.trace_check import verified_texts
+        texts = verified_texts(result)
     return dict(user_input=row['question'],reference=row['reference'],response=result['answer'],retrieved_contexts=texts)
 
 
@@ -94,9 +97,9 @@ def score_one(record,name,judges,kwargs):
             record.setdefault('history',{}).setdefault(name,[]).append(error)
 
 
-def evaluate(folder, judges, limit):
+def evaluate(folder, judges, limit, *, used=False):
     rows=json.loads((ROOT/'gold300.json').read_bytes())
-    output=folder/'ragas-v1'
+    output=folder/('ragas-used-v1' if used else 'ragas-v1')
     output.mkdir(exist_ok=True)
     totals=Counter()
     summary=[]
@@ -106,7 +109,7 @@ def evaluate(folder, judges, limit):
             totals['pending']+=1
             continue
         result=json.loads(path.read_bytes())
-        data=sample(row,result)
+        data=sample(row,result,used=used)
         if data is None:
             totals['refusal' if row['refuse'] else 'unanswered']+=1
             continue
@@ -135,13 +138,19 @@ def evaluate(folder, judges, limit):
     for name in FIELDS:
         vals=[s[name] for s in summary if name in s]
         print(name,len(vals),statistics.mean(vals) if vals else None)
-    return int(not summary or any(not all(n in r for n in FIELDS) for r in summary) or totals['pending']>0 or totals['unanswered']>0)
+    # 主動拒答沒有採用引文，三個依賴證據的指標列缺值，不填零、不借用其他候選。
+    missing = sum(1 for r in summary for n, fields in FIELDS.items() if n not in r
+                  and not (used and not r['contexts'] and 'retrieved_contexts' in fields))
+    if used:
+        print('no selected evidence', sum(not r['contexts'] for r in summary), 'unexpected missing', missing)
+    return int(not summary or missing > 0 or totals['pending']>0 or totals['unanswered']>0)
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('run_key')
     parser.add_argument('--limit',type=int,default=300)
+    parser.add_argument('--used',action='store_true',help='另存實際採用證據的評分，不覆蓋原五段基準')
     parser.add_argument('--init-only',action='store_true')
     args=parser.parse_args()
     folder=ROOT/'gold-runs'/args.run_key
@@ -151,4 +160,4 @@ if __name__=='__main__':
     if args.init_only:
         print('initialized',list(FIELDS),'extended',list(judges['extended']))
     else:
-        raise SystemExit(evaluate(folder,judges,args.limit))
+        raise SystemExit(evaluate(folder,judges,args.limit,used=args.used))

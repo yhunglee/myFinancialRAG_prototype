@@ -1,5 +1,6 @@
 """單季歸因：僅採同版同頁證據，引用原句由程式核對。"""
 import os
+import finance_trace as trace
 import re
 import unicodedata
 from pydantic import BaseModel
@@ -63,6 +64,7 @@ def verify(claim,pairs):
     quote=clean(claim.quote)
     if not claim.answer.strip() or len(quote)<20 or quote not in clean(text):
         raise ValueError('無法逐字核對引文')
+    trace.record('quote', [dict(passage=claim.passage, text=quote, metadata=md)], claim.answer.strip(), None)
     link=f"[{md['ticker']} {md['year']}{md['quarter']} p.{md['page']}]({md['source']})"
     return f'{claim.answer.strip()}\n\n{link}：「{quote}」'
 

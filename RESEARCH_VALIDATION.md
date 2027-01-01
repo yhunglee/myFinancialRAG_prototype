@@ -26,6 +26,31 @@
 ## 全題生成流程
 
 啟動 `local_model` 後以獨立程序執行 `python run_gold_graph.py --run-label gemma4-e2b-16k`。模型、提示配置或推理參數更動時換標籤。新資料夾按題庫、各日可見文件、專案根目錄 Python、測試入口及其他 SQLite 主檔等隔離；請在資料庫停止寫入且 WAL 已合併後執行。不得合併改版前 16 碼資料夾與新版結果。錯誤題重試；已完成題核對題目、日期、類別與 ID 後續跑。輸出訊號不是 RAGAS 成績。完整 300 題生成結果及人工或裁判評分另計，不可用上述兩組測試相加替代。
+## 實際採用證據與獨立核對（P0-2～P0-4）
+
+在 Windows py313 專案根目錄，以同一個 `local_model`（Gemma 4 E2B IT、16384 context）執行。先確認 `RAG_ANALYST_MODEL` 未設定。下列為本次標籤；更換資料、程式或模型要改用新標籤，不覆寫歷史結果。
+
+```bat
+python -B -m RAGAS_folder.matrix --label p02trace1 --strategies financial
+python -B -m RAGAS_folder.trace_report matrix-p20b-financial matrix-p02trace1-financial
+python -B -m RAGAS_folder.trace_holdout
+python -B -m RAGAS_folder.calibration export .financial_data/p04-blind.json --run matrix-p02trace1-financial --used --exclude-p21 --seed 42
+python -B -m RAGAS_folder.score_graph matrix-p02trace1-financial --used
+python -B -m RAGAS_folder.paired_report matrix-p20b-financial matrix-p02trace1-financial --used
+python -B -m RAGAS_folder.calibration compare .financial_data/review-p04.json --run matrix-p02trace1-financial --used --exclude-p21 --seed 42
+```
+
+- `contexts` 保留原始候選順序；預設 RAGAS 仍依來源輪取五段，並非純向量排名。`trace` 僅在金融組矩陣評測啟用，於取值或選句時記錄，不從參考答案回填。財報記頁碼與版本，行情記快照摘要及觀測日；未採用證據則留空。`evidence_id` 依內容與欄位計算以便辨別異動，不是來源真偽保證。
+- `--used` 先核對來源、可見日期和片段，另存 `ragas-used-v1`，不覆蓋 `ragas-v1`。無選句的拒答只評不依賴原文的兩項；其餘三項缺值不補零。採用片段的精確度不能解讀為原始檢索排名品質。匯出表單與比對必須使用同一組參數；`--exclude-p21` 排除首輪盲評 25 題。
+- `trace-coverage-v2.csv` 保留舊報表原值，新增 `five_decimal`、`used_decimal` 比較等值數字（例如 42 與 42.0，非單位轉換）。其中 `five_literal`、`used_literal` 只查運算元數值或完整參考引句是否出現，不能判定語意。`finance_check.evaluate` 另依實際答案格式、單位、方向、運算元、重算結果或逐字引文與頁碼評分，不把數值驗證與歸因正確率合成一個分數。`trace_holdout` 只測額外公司在同一行情快照的市場路由，非跨季泛化證明。
+
+### P0 驗收紀錄（不以自動分數取代人工判斷）
+
+- P21 原人工評分 25 題，每類 5 題；125 項配對中，事實正確性平均絕對差 0.564。數值直查五題人工均為 1、裁判均為 0。該指標只讀答案與參考答案，改片段不會修正其評分方式。
+- 新金融組 300 題：200 題數值輸出與原版相同，均通過順序、金額、單位、結果重算及來源核對。相同新紀錄中，舊五段與採用證據的全部運算元等值覆蓋為 120/200、200/200；字面覆蓋 115/200、191/200。P21 部分給分的 9 題均由未命中轉為命中，不回填人工分數。
+- 50 題歸因有 43 題逐字一致、6 題未作答、F245 全半形逗號不同。完整參考句命中 33/50 → 27/50，選句可能只節錄或引用其他句子。只有 F201 回答與舊版不同。50 題預期拒答兩版均拒答。另測八家未入題庫公司，觀測日 24/24 有據、提前一天 24/24 拒答；僅單日行情。
+- 配對報表以各指標兩邊都有分數的題目為分母；執行中產生的報表只代表當下進度。第二輪人工抽樣不含 P21 舊題，兩輪不能視為同題前後測。移除 `--used` 可退回輪取五段，別把兩種評分混寫。
+
 ## 配對比較與五項 RAGAS
 
 請在 repo 根目錄執行，下列 RUN_KEY 使用生成程序印出的資料夾名稱，不含路徑。配置與分數皆需保留在本機。生成與評分共用 GPU 時，延遲不可當成單一服務的效能數據。

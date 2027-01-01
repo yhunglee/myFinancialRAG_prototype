@@ -2,21 +2,24 @@
 from collections import defaultdict
 from decimal import Decimal, localcontext, ROUND_HALF_UP
 import re
+import finance_trace as trace
 
 NAMES = {'台積電':'2330', '聯發科':'2454'}
 RATES = {'毛利率','營業利益率','先進製程比重'}
 AMOUNT = r'(?:\d{1,3}(?:,\d{3})+|\d+)'
 
 
-def parse(code, period, text):
+def parse(code, period, text, excerpts=None):
     text = ' '.join(text.split())
     q, y = int(period[-1]), int(period[2:4])
     short = f'{q}Q{y:02}'
     facts = {}
     def capture(label, pattern):
-        values = re.findall(pattern,text,re.I)
+        values = list(re.finditer(pattern,text,re.I))
         if len(values)==1:
-            facts[label] = Decimal(values[0].replace(',',''))
+            facts[label] = Decimal(values[0][1].replace(',',''))
+            if excerpts is not None:
+                excerpts[label] = values[0][0]
     if code == '2330':
         previous = f'{q-1 or 4}Q{y-int(q==1):02}'
         header = (f'(Unit: NT$ million, except for EPS) {short} Amount a {q}Q{y-1:02} Amount YoY Inc. (Dec.) % '
@@ -31,6 +34,8 @@ def parse(code, period, text):
         if cells:
             for label, value in zip(['營收','毛利','營業利益','稅前淨利','淨利'],cells.groups(),strict=True):
                 facts[label] = Decimal(value.replace(',',''))
+                if excerpts is not None:
+                    excerpts[label] = header + table
         capture('先進製程比重',r'Advanced technologies, defined as 7-nanometer [^.]{1,120}?accounted for ([\d.]+)% of total wafer revenue')
     elif code == '2454':
         if not re.search(rf'\b{short} consolidated revenue of NT\$', text, re.I):
@@ -117,7 +122,7 @@ def compute(op, values):
         raise ValueError('未知運算')
 
 
-def load(view, code, period):
+def load(view, code, period, sources_used=None):
     where={'$and':[{'ticker':code},{'year':int(period[:4])},{'quarter':period[4:]},{'kind':'release'}]}
     rows=view.get(where=where,include=['documents','metadatas'])
     groups=defaultdict(list)
@@ -140,21 +145,35 @@ def load(view, code, period):
                 raise ValueError('片段不連續')
             part+=doc[120:]
         pages.append(part)
-    return parse(code,period,' '.join(pages)),sources.pop()[1]
+    excerpts = {}
+    facts = parse(code, period, ' '.join(pages), excerpts)
+    if sources_used is not None:
+        # 只接受能唯一定位到單頁的實際匹配片段，不猜跨頁位置。
+        for label, text in excerpts.items():
+            hits = [p for p, body in zip(sorted(groups), pages) if text in ' '.join(body.split())]
+            if len(hits) == 1:
+                md = dict(groups[hits[0]][0][2])
+                md.pop('chunk_index', None)
+                sources_used[code, period, label] = dict(text=text, metadata=md)
+    return facts, sources.pop()[1]
 
 
 def answer(view, task):
     op, keys=task
+    sources_used, operands = {}, []
     values, citations, cache=[], [], {}
     for code, period, label in keys:
         if (code,period) not in cache:
-            cache[code,period]=load(view,code,period)
+            cache[code,period]=load(view,code,period,sources_used) if trace.active() else load(view,code,period)
         facts,url=cache[code,period]
         if label not in facts:
             raise ValueError(f'{code} {period} {label} 無法從新聞稿唯一核對')
         value=facts[label]
         values.append(value)
         unit='%' if label in RATES else '新台幣百萬元'
+        if trace.active():
+            operands.append(dict(sources_used[code,period,label], value=str(value), unit=unit,
+                                 ticker=code, period=period, metric=label))
         citations.append(f'[{code} {period} {label}]({url})：{value:f} {unit}')
     with localcontext() as ctx:
         ctx.prec=50
@@ -167,6 +186,7 @@ def answer(view, task):
         title={'growth':'季增率','ratio':'占比','subtract':'差額（前列減後列）','value':keys[0][-1],'sum':'合計'}[op]
         if keys[0][0]!=keys[-1][0]:
             title=('兩者相同' if result==0 else keys[0 if result>0 else -1][0]+' 較高')+'，'+title
+        trace.record(op, operands, result, unit)
         return f'{title}：{result:f} {unit}。\n'+'\n'.join(citations)
 
 def premise(question):

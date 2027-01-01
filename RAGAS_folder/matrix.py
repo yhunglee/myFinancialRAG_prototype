@@ -9,6 +9,7 @@ import re
 import subprocess
 import threading
 from time import perf_counter
+from finance_trace import capture
 from filing_store import ROOT, open_store
 from run_gold_graph import TraceSnapshot, signals
 from focused_evidence import scope, expand, StockEntityNormalizer
@@ -132,7 +133,8 @@ async def main(args):
             start=perf_counter()
             try:
                 if strategy=='financial':
-                    state=await graph.ainvoke({'question':q,'chat_history':[]})
+                    with capture() as trace:
+                        state=await graph.ainvoke({'question':q,'chat_history':[]})
                     contexts=state.get('focused_contexts',list(view.contexts.values())+state.get('market_contexts',[]))
                     answer=state['final_answer']
                     sufficient=state['sufficient']
@@ -153,6 +155,8 @@ async def main(args):
                 if not answer.strip():
                     raise ValueError('empty response')
                 result=dict(answer=answer,sufficient=sufficient,contexts=contexts)
+                if strategy=='financial':
+                    result['trace']=trace
                 result.update(signals(row,result))
             except Exception as exc:
                 failures+=1

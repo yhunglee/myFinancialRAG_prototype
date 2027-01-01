@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import financial_market as market
+import finance_trace as trace
 
 NAME = r'[\w*-]+(?:（\d{4}）)?'
 DAY = r'\d{4}-\d{2}-\d{2}'
@@ -62,11 +63,17 @@ def answer(task, as_of=None, path=market.DEFAULT_DB, contexts=None):
     if len(set(codes))!=len(codes):
         raise ValueError('需比較不同公司')
     values=[]
+    operands=[]
     lines=[]
     def cite(f,p,key,v,u):
         if v is None or not re.fullmatch(r'-?\d+(?:\.\d+)?',str(v)):
             raise ValueError(f'{key} 無有效數值')
         values.append(Decimal(str(v)))
+        if trace.active():
+            # 行情沒有 PDF 頁碼，以原始快照內容及觀測日定位。
+            md = dict(f, revision=trace.digest(raw), page=None)
+            operands.append(dict(text=json.dumps(raw,ensure_ascii=False), metadata=md,
+                                 ticker=f['ticker'], period=p, metric=key, value=str(v), unit=u))
         lines.append(f"[{f['ticker']} {p} {key} 觀測日{f['available_at']}]({f['source_url']})：{v} {u}")
     for fact,raw in rows:
         if contexts is not None:
@@ -92,4 +99,5 @@ def answer(task, as_of=None, path=market.DEFAULT_DB, contexts=None):
             if unit=='%':
                 unit='個百分點'
             label='當月減上月' if op=='monthly' else ('兩者相同' if not result else codes[int(result<0)]+' 較高')+'，前列減後列'
+    trace.record('subtract' if op in ('difference','monthly') else op, operands, result, unit)
     return f'{label}：{result:f} {unit}。\n'+'\n'.join(lines)

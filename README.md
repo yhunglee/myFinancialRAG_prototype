@@ -585,6 +585,8 @@ For this reason, thinking is disabled during the RAGAS judge workflow.
 
 ### 6. Current RAGAS Evaluation Results
 
+For the separate financial benchmark, see [validation](RESEARCH_VALIDATION.md). The default view samples five candidates across sources. `--used` scores only evidence recorded at execution, not retrieval rank. Numeric recomputation and quotation matching do not grade causal explanations.
+
 Comparison between `top_k = 5` and `top_k = 10`:
 
 ```text
@@ -1155,6 +1157,8 @@ RAGAS v0.4.1
 因此目前在 RAGAS Judge Workflow 中停用 Thinking。
 
 ### 6. 目前 RAGAS 評測結果
+
+金融題庫另見[驗收說明](RESEARCH_VALIDATION.md)。預設依來源輪取五段，`--used` 只評執行時採用的證據，不代表檢索排名。數值重算與逐字引用核對均不能判定因果解讀是否正確。
 
 `top_k = 5` 與 `top_k = 10` 比較：
 
