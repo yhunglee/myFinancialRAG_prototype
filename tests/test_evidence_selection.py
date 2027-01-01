@@ -1,0 +1,95 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from evidence_selection import respond
+
+MD = dict(ticker='1234', year=2025, quarter='Q2', page=7, source='https://example.org', kind='release')
+CALL = dict(MD, kind='transcript')
+CAUSE = 'Revenue rose 3.2% because of  higher\nshipments.'
+HEADER = 'A – Dr. Jane Lee, CEO\n'
+
+
+def mock_client(sentence_id=1, answer='出貨量增加帶動營收成長', relation='cause', forecast=False):
+    client = Mock()
+
+    def parse(response_format, **kwargs):
+        claim = response_format(sentence_id=sentence_id, answer=answer, relation=relation, forecast=forecast)
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(parsed=claim))])
+
+    client.chat.completions.parse.side_effect = parse
+    return client
+
+
+def test_exact_sentence_from_correct_page():
+    client = mock_client(2)
+    pairs = [('Expenses remained unchanged.', dict(MD, page=3)), (HEADER + CAUSE, CALL)]
+    result = respond('營收為何成長？', pairs, client, 'B')
+    assert result == f'出貨量增加帶動營收成長\n\n[1234 2025Q2 p.7](https://example.org)：「{CAUSE}」'
+    parse = client.chat.completions.parse
+    parse.assert_called_once()
+    assert parse.call_args.kwargs['model'] == 'B'
+    assert 'quote' not in parse.call_args.kwargs['response_format'].model_fields
+
+
+@pytest.mark.parametrize('turn', ['', 'Q - Mary Lee, Citi\n', 'Analyst: ', 'Unknown Speaker\n',
+                                  'A – Jane Lee\n', 'Operator\n', 'Q - Jane Lee, CEO\n'])
+def test_do_not_inherit_speaker(turn):
+    text = (HEADER + 'Thanks.\n' if turn else '') + turn + CAUSE
+    with pytest.raises(ValueError):
+        respond('管理層如何解釋？', [(text, CALL)], mock_client(), 'B')
+
+
+@pytest.mark.parametrize('kwargs', [dict(sentence_id=0, relation='abstain', answer=''), dict(sentence_id=-1),
+                                   dict(sentence_id=2), dict(answer='Revenue rose'), dict(answer='增長99%'),
+                                   dict(answer='管理層表示營收成長'), dict(answer='原因：[2]'),
+                                   dict(relation='effect'), dict(relation='fact')])
+def test_reject_invalid_selection(kwargs):
+    with pytest.raises(ValueError):
+        respond('營收成長原因？', [(CAUSE, MD)], mock_client(**kwargs), 'A')
+
+
+def test_forecast_and_effect():
+    pairs = [('Higher costs will reduce gross margin.', MD)]
+    q = '成本上漲有何影響？'
+    assert '預計' in respond(q, pairs, mock_client(1, '預計毛利率下降', 'effect', True), 'A')
+    for forecast in (False, True):
+        with pytest.raises(ValueError):
+            respond(q, pairs, mock_client(1, '毛利率已下降', 'effect', forecast), 'A')
+    with pytest.raises(ValueError):
+        respond('毛利率下降原因？', [('Gross margin decreased sharply.', MD)], mock_client(), 'B')
+
+
+def test_budget_and_refusal():
+    client = mock_client()
+    pairs = [(CAUSE + f' Additional information about operations in region {i}.', MD) for i in range(500)]
+    respond('營收成長原因？', pairs, client, 'A')
+    args = client.chat.completions.parse.call_args.kwargs
+    assert sum(len(m['content'].encode()) for m in args['messages']) + args['max_tokens'] < 16384
+    for choices in ([], [SimpleNamespace(finish_reason='length')],
+                    [SimpleNamespace(finish_reason='stop', message=SimpleNamespace(parsed=None))]):
+        client.chat.completions.parse.side_effect = None
+        client.chat.completions.parse.return_value = SimpleNamespace(choices=choices)
+        with pytest.raises(ValueError):
+            respond('原因？', pairs[:1], client, 'A')
+
+def test_real_call_turn_preserves_pdf_line_break():
+    # 2454 2023Q1 法說會，擷取自索引原文；不依賴本機資料庫。
+    quote = ("I think like CEO Rick's opening remark talked about we do see some segments have a intensified price "
+             "\ncompetition.")
+    text = 'A – David Ku, CFO\n' + quote + '\nQ - Analyst, Broker\n' + CAUSE
+    client = mock_client(1, '部分市場的價格競爭加劇', 'fact')
+    result = respond('如何描述價格競爭？', [(text, dict(CALL, ticker='2454', year=2023, quarter='Q1'))], client, 'A')
+    assert f'「{quote}」' in result
+    assert 'higher' not in client.chat.completions.parse.call_args.kwargs['messages'][1]['content']
+
+
+def test_real_release_does_not_join_noncontiguous_sentences():
+    # 2454 2023Q4 新聞稿
+    quote = ('The quarter-over-quarter and year-over-year increases in gross margins were mainly '
+             '\ndue to favorable product mix.')
+    text = 'Gross margin for the quarter was 48.3%. ' + quote
+    client = mock_client(2, '毛利率受惠於有利的產品組合')
+    result = respond('毛利率成長原因？', [(text, dict(MD, ticker='2454', year=2023, quarter='Q4'))], client, 'A')
+    assert f'「{quote}」' in result and '48.3%' not in result
