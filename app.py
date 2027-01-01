@@ -95,7 +95,10 @@ def create_initial_state(
   }
 
 
+from research_progress import Progress, ROUTES, describe
+
 STEP_NAMES = {
+  **ROUTES,
   "research_type_router": "辨識研究類型",
   "analyst_retrieve": "查找指定公司季報",
   "analyst_section": "分析財報項目",
@@ -126,6 +129,8 @@ def format_step_output(
   """
 
   # 步驟面板只顯示進度，不把整份季報存入歷史對話。
+  if node_name in ROUTES:
+    return describe(node_name, update)
   if node_name == "research_type_router":
     return update["research_type"] + "：" + "、".join(update["analysis_plan"])
   if node_name == "analyst_retrieve":
@@ -386,6 +391,7 @@ async def main(message: cl.Message):
   parent_step.output = "Running..."
   await parent_step.send()
 
+  progress = Progress()
   async for mode, chunk in agent_graph.astream(
     initial_state,
     stream_mode=["updates", "values"]
@@ -415,6 +421,7 @@ async def main(message: cl.Message):
         default_open=False,
       )
 
+      progress.record()
       step.input = node_name
 
       step.output = format_step_output(
@@ -424,7 +431,7 @@ async def main(message: cl.Message):
 
       await step.send()
 
-  parent_step.output = "Research process completed."
+  parent_step.output = progress.finish(final_state)
   await parent_step.update()
 
   final_answer = final_state["final_answer"]
