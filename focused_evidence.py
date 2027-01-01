@@ -1,4 +1,5 @@
 """單季歸因：僅採同版同頁證據，引用原句由程式核對。"""
+import os
 import re
 import unicodedata
 from pydantic import BaseModel
@@ -64,6 +65,11 @@ def verify(claim,pairs):
         raise ValueError('無法逐字核對引文')
     link=f"[{md['ticker']} {md['year']}{md['quarter']} p.{md['page']}]({md['source']})"
     return f'{claim.answer.strip()}\n\n{link}：「{quote}」'
+
+
+def analyst_model(default):
+    # 僅切換單季歸因；未啟用雙模型時沿用既有設定，避免改動基準與裁判。
+    return os.getenv('RAG_ANALYST_MODEL','').strip() or default
 
 
 def respond(question,pairs,client,model):

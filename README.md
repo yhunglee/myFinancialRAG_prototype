@@ -1,5 +1,22 @@
 # Financial Report RAG Prototype for Taiwan and U.S. Equities
 
+## 雙模型（選用，Windows）
+
+原本的 `start_chainlit.bat` 不變。雙模型沿用同一個 Graph、LM Studio 和研究索引，不新增服務。
+Gemma 4 E2B (`local_model`) 保留一般任務；僅明確指定公司與單季的「法說會中／逐字稿中／新聞稿中」歸因交給 Bolt (`nemotron-bolt-e4b`)。數值驗算不改用模型。引文無法逐字核對時拒答，不暗中換模型。
+
+前置：Anaconda `py313`、既有研究索引、LM Studio CLI、Gemma 4 E2B。首次下載 Bolt 後執行：
+
+```bat
+lms get https://huggingface.co/lmstudio-community/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF@Q4_K_M --gguf -y
+start_dual.bat --check
+start_dual.bat
+```
+
+`--check` 另需本機 `.financial_data/gold300.json`，不開 UI。用兩模型各跑三題真實 Graph，結果在 `.financial_data/dual-check.json`。每個模型至少一題有中文與可回查引文才通過連通性檢查，非因果正確率。`end_to_end_tps` 含提示處理；顯存是每題結束時整卡讀值，非峰值。
+
+新載入時兩者均用 16K，Bolt 並行 1。若有其他模型或別名衝突，先自行確認 LM Studio 狀態；結束時只清理本次啟動的資源。顯存不足時可退出後使用原來的單模型入口。
+
 ## Cross-source research & evaluation / 跨來源研究與評測
 
 From the repository root, use Windows py313. First complete the original corpus and TWSE setup below. New commands:
