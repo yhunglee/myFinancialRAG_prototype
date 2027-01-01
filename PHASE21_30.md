@@ -13,6 +13,13 @@
 - 29 模組化單體：保持一套部署，先用直接匯入測試守住核心，再按維護需要移動程式。
 - 30 驗收：彙整測試、雙模型配對、人工覆核、錯誤案例和回退操作。前述缺項須明列。
 
+## 首輪實測（不含補測）
+
+- `python -m RAGAS_folder.calibration compare .financial_data/calibration-p21.json`：250 題分五類，各抽 5 題。25 題尚無人工分數；不能推論裁判可靠度。新表使用 `export` 和不同檔名。
+- `python -B -m RAGAS_folder.temporal_holdout`：8 家公司，24 題於觀測日符合原始資料，提前一天 24 題均拒答。單一觀測日，沒有測對話或生成路由。
+- `p24-original` 首輪 100 次呼叫，F234 Bolt 在 2048 tokens 截斷，Graph 拒答。舊計時器只在 parse 成功後記錄，故缺一份檔案，報告以非零狀態退出。其餘 49 對請求與證據相符。Gemma／Bolt 分別有中文及引文 35／39 題、完整參考引句 27／32 題、P50 5.605／13.952 秒、P95 7.847／18.491 秒。不能據此判定因果正確。保留 Gemma 預設。
+- `python -m RAGAS_folder.replay_selection` 只重播已有 Bolt 檔案的候選，缺件計入 missing，不是完整 Graph。`python -m RAGAS_folder.dual_bench retry4096 --retry-bolt F234` 使用隔離預算，不能合併首輪。新版計時器將 parse 例外另存 `.failure`。首輪程式指紋不同，重現請用當時版本或新標籤。
+
 ## 四個使用者能辨識的部分
 
 1. 介面：`app.py`、`research_progress.py`、`chat_history.py`，顯示進度、保存對話，不直接查研究庫。

@@ -20,7 +20,7 @@ def gpu():
         return None
 
 
-async def compare(models, archive=None):
+async def compare(models, archive=None, *, retry_id=None):
     import agent_node
     import analyst_nodes
     from agent_graph import build_agent_graph
@@ -36,6 +36,10 @@ async def compare(models, archive=None):
         keys=sorted(k for k,r in rows.items() if r['category']=='earnings_call')
         if len(keys)!=50:
             raise ValueError('預期 50 題歸因題')
+        if retry_id is not None:
+            if retry_id not in keys or archive.name!='dual-retry4096':
+                raise ValueError('補測必須隔離')
+            keys=[retry_id]
     for index,key in enumerate(keys):
         row=rows[key]
         analyst_nodes.rag_service.collection=Snapshot(store,row['as_of'])
@@ -52,7 +56,16 @@ async def compare(models, archive=None):
                 start=perf_counter()
                 if kwargs['model']!=model:
                     raise RuntimeError('模型分流不符')
-                response=parse(**kwargs)
+                if retry_id:
+                    kwargs['max_tokens']=4096
+                try:
+                    response=parse(**kwargs)
+                except Exception as exc:
+                    if archive:
+                        failure=dict(id=key,model=model,error=type(exc).__name__,
+                                     budget=kwargs.get('max_tokens'),seconds=perf_counter()-start)
+                        target.with_suffix('.failure').write_text(json.dumps(failure),encoding='utf8')
+                    raise
                 seconds=perf_counter()-start
                 calls.append(dict(model=kwargs['model'],request_hash=hashlib.sha256(json.dumps(kwargs['messages'],ensure_ascii=False).encode()).hexdigest(),prompt=response.usage.prompt_tokens,
                                   output=response.usage.completion_tokens,
@@ -91,6 +104,8 @@ async def compare(models, archive=None):
     if not set(models).issubset({m['identifier'] for m in lms('ps',data=True)}):
         raise RuntimeError('測試後模型不再同時載入')
     if archive:
+        if retry_id:
+            return int(len(results)!=len(models))
         from RAGAS_folder.dual_report import report
         return report(archive)
     return int(any(not any(r['chinese_with_quote'] and r['model']==m for r in results) for m in models))
