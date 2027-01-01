@@ -3,7 +3,7 @@ import os
 from typing import Literal
 from pydantic import BaseModel
 from openai import OpenAI
-from decimal import Decimal, getcontext
+from decimal import Decimal
 from financial_calculator import (
   FINANCIAL_NUMBER_PATTERN, calculate, detect, growth_period, render,
   normalize_financial_value_to_million, ordered_ids,
@@ -41,8 +41,6 @@ if os.getenv("RAG_FILING_STORE") == "1" or os.getenv("RAG_AS_OF"):
   rag_service.collection = Snapshot(open_store(), os.getenv("RAG_AS_OF"))
 
 entity_normalizer = StockEntityNormalizer()
-
-getcontext().prec = 6
 
 MAX_CONCURRENT_RESEARCH_TASKS = 2
 research_semaphore = asyncio.Semaphore(
