@@ -50,6 +50,12 @@ def test_reject_invalid_selection(kwargs):
         respond('營收成長原因？', [(CAUSE, MD)], mock_client(**kwargs), 'A')
 
 
+@pytest.mark.parametrize('answer', ['カスタムチップは顧客向け', '需要が増加', '需要ﾃｽﾄ'])
+def test_kanji_is_not_proof_of_chinese(answer):
+    with pytest.raises(ValueError, match='假名'):
+        respond('原因？', [(CAUSE, MD)], mock_client(answer=answer), 'B')
+
+
 def test_forecast_and_effect():
     pairs = [('Higher costs will reduce gross margin.', MD)]
     q = '成本上漲有何影響？'
@@ -93,3 +99,54 @@ def test_real_release_does_not_join_noncontiguous_sentences():
     client = mock_client(2, '毛利率受惠於有利的產品組合')
     result = respond('毛利率成長原因？', [(text, dict(MD, ticker='2454', year=2023, quarter='Q4'))], client, 'A')
     assert f'「{quote}」' in result and '48.3%' not in result
+
+
+def test_release_keeps_named_attribution_only():
+    from evidence_selection import _options
+    quote = '“Revenue rose because of higher shipments.” said Jane Lee, Chief Financial Officer.'
+    assert _options('原因？', [(quote + ' Demand remained strong.', MD)])[1][1][0] == quote
+
+
+def test_verified_prepared_turn_stops_at_questions():
+    from evidence_selection import prepared_pages, _options
+    pages = ['PREPARED REMARKS\n' + HEADER + 'Welcome.', '2\n' + CAUSE +
+             '\nQ – Analyst, Broker\nAnalyst assumes record growth.\n[Q&A]\nAnother unverified statement.']
+    blocks = prepared_pages(pages)
+    assert blocks[2] == [(HEADER.strip(), CAUSE)]
+    assert prepared_pages(pages[:1]) == {}
+    assert not _options('原因？', [(CAUSE, CALL)])[1]
+    assert not _options('原因？', [(HEADER + 'Thanks.\n[Q&A]\n' + CAUSE, CALL)])[1]
+
+
+def test_prepared_topic_does_not_end_turn_or_expose_new_speaker():
+    from evidence_selection import prepared_pages, _options
+    quote = 'For TV, demand improved because of new customers.'
+    outside = 'Unretrieved revenue grew 99%.'
+    blocks = prepared_pages(['PREPARED REMARKS\n' + HEADER + quote + ' ' + outside +
+                             '\nMary Lee, Citi\nAnalyst expects growth.\n[Q&A]'])
+    prompt, choices = _options('原因？', [(quote, CALL)], lambda text, md: [(who, block, text) for who, block in blocks[1]])
+    assert choices == {1: (quote, CALL)}
+    assert outside not in prompt and 'Analyst' not in str(blocks)
+
+
+def test_selection_requires_verified_intersection():
+    from evidence_selection import _options
+    assert not _options('原因？', [(CAUSE, CALL)], lambda t, md: [('CEO', CAUSE, 'other')])[1]
+    second = 'Operating income increased materially.'
+    prompt, options = _options('原因？', [(HEADER + CAUSE + ' ' + second, CALL)])
+    assert len(options) == 2 and prompt.count(HEADER.strip()) == 1
+
+
+def test_resolver_rejects_modified_pdf_and_wrong_revision(tmp_path):
+    import sqlite3
+    from RAGAS_folder.replay_selection import prepared_resolver
+    with sqlite3.connect(tmp_path / 'filings.sqlite3') as db:
+        db.execute('CREATE TABLE filings(id, ticker, period, url, kind, digest)')
+        db.execute("INSERT INTO filings VALUES ('rev', '2454', '2025Q2', 'source', 'transcript', 'mismatch')")
+    db.close()
+    (tmp_path / 'raw').mkdir()
+    (tmp_path / 'raw/2454_2025Q2_transcript.pdf').write_bytes(b'changed')
+    resolve = prepared_resolver(tmp_path)
+    md = dict(CALL, revision='rev', ticker='2454', source='source')
+    assert not resolve(CAUSE, md)
+    assert not resolve(CAUSE, dict(md, revision='other'))

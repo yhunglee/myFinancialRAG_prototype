@@ -1,6 +1,6 @@
 """單季英文文件：模型選一句，Python 保留逐字引文及來源。上游負責公司、期間和版本。
 
-只認同一片段內的具名主管標頭，不跨頁推測講者。切句、時態與因果詞是保守的
+預設只認片段內的具名主管；實驗重播可另核對同版本完整講稿。切句、時態與因果詞是保守的
 啟發式檢查，可能漏掉跨句解釋或無標頭續頁；無法證明翻譯、因果方向或語意蘊涵。
 """
 import re
@@ -50,26 +50,65 @@ def _blocks(text, kind):
             yield speaker, text[start:]
 
 
-def _options(question, pairs):
+def prepared_pages(pages):
+    """只追蹤有完整起訖標記的事先準備講稿；不能把主管身分帶入問答。"""
+    labels = [line.strip() for page in pages for line in page.splitlines()]
+    if labels.count('PREPARED REMARKS') != 1 or labels.count('[Q&A]') != 1:
+        return {}
+    result, speaker, active = {}, '', False
+    for number, page in enumerate(pages, 1):
+        lines = page.splitlines(keepends=True)
+        start = 0
+        for i, line in enumerate(lines):
+            label = line.strip()
+            if label == 'PREPARED REMARKS':
+                active = True
+            if not active or (i == 0 and label == str(number)):
+                start = i + 1
+                continue
+            # 講稿中的介系詞片語（For TV, ...）不是姓名；冒號與問答標頭仍截斷。
+            topic = re.match(r'^(?:For|With) (?:[A-Z][\w.-]* ){0,4}[A-Z][\w.-]*, ', label)
+            if EXEC.fullmatch(label) or (TURN.match(label) and not topic):
+                block = ''.join(lines[start:i]).strip()
+                if speaker and block:
+                    result.setdefault(number, []).append((speaker, block))
+                if label == '[Q&A]':
+                    return result
+                speaker = label if EXEC.fullmatch(label) else ''
+                start = i + 1
+        block = ''.join(lines[start:]).strip()
+        if speaker and block:
+            result.setdefault(number, []).append((speaker, block))
+    return {}
+
+
+def _options(question, pairs, prepared=None):
     # UTF-8 bytes 保守估算，另留 2048 輸出及模板空間。只允許選到實際送出的 ID。
     budget = 13000 - len((SYSTEM + question).encode())
     lines, options, seen = [question], {}, set()
+    last_speaker = None
     for text, md in pairs:
-        for speaker, block in _blocks(text, md.get('kind')):
-            for raw in re.split(r'(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bU\.S\.)(?:(?<=[.!?。])|(?<=[.!?。][”"]))\s+', block):
+        blocks = [(speaker, block, text) for speaker, block in _blocks(text, md.get('kind'))]
+        if prepared and md.get('kind') == 'transcript':
+            blocks.extend(prepared(text, md))
+        for speaker, block, span in blocks:
+            for raw in re.split(r'(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bU\.S\.)(?:(?<=[.!?。])|(?<=[.!?。][”"]))\s+(?!said [A-Z][\w.-]+ [A-Z][\w.-]+,)', block):
                 quote = raw.strip()
                 sentence = ' '.join(quote.split())
-                if not 20 <= len(sentence) <= 900 or not sentence.rstrip('”"').endswith(('.', '!', '。')):
+                if quote not in span or quote not in text or not 20 <= len(sentence) <= 900 or not sentence.rstrip('”"').endswith(('.', '!', '。')):
                     continue
                 if (speaker, sentence) in seen:
                     continue
                 index = len(options) + 1
-                line = f'[{index}] {speaker}: {sentence}'
+                # 同一講者連續發言只標一次，保留後段候選的輸入空間。
+                heading = '' if speaker == last_speaker else f'{speaker}:\n'
+                line = f'{heading}[{index}] {sentence}'
                 size = len(line.encode()) + 1
                 if size > budget:
                     continue
                 budget -= size
                 lines.append(line)
+                last_speaker = speaker
                 options[index] = quote, md
                 seen.add((speaker, sentence))
     return '\n'.join(lines), options
@@ -78,6 +117,9 @@ def _options(question, pairs):
 def _validate(question, claim, quote):
     answer = claim.answer.strip()
     sentence = ' '.join(quote.split())
+    # 日文也有連續漢字；不可僅因出現漢字便認定為中文。
+    if re.search(r'[\u3040-\u30ff\uff66-\uff9f]', answer):
+        raise ValueError('回答含日文假名，需重新核對中文解讀')
     if not re.search('[一-鿿]{2}', answer) or len(answer) > 150 or re.search(
             r'[\r\n\[\]「」]|https?:|管理層|管理階層|高層|公司表示|主管|董事長|總經理|分析師|執行長|財務長|CEO|CFO', answer, re.I):
         raise ValueError('需提供無引文、無講者歸屬的中文答案')
@@ -97,8 +139,8 @@ def _validate(question, claim, quote):
     return answer
 
 
-def respond(question, pairs, client, model):
-    prompt, options = _options(question, pairs)
+def respond(question, pairs, client, model, *, prepared=None):
+    prompt, options = _options(question, pairs, prepared)
     if not options:
         raise ValueError('無可用的同季原句或無法核實講者')
     try:
