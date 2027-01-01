@@ -90,9 +90,10 @@ def replay(archive, destination, *, prepared=None):
                     raise ValueError('來源或程式改版，請使用新目錄')
             else:
                 pairs=[(r['text'],r['metadata']) for r in original['contexts']]
+                audit={}
                 start=perf_counter()
                 try:
-                    answer=respond(row['question'],pairs,client,B,prepared=prepared)
+                    answer=respond(row['question'],pairs,client,B,prepared=prepared,audit=audit)
                     status='cited'
                 except ValueError as exc:
                     if type(exc) is not ValueError or isinstance(exc.__cause__,OpenAIError):
@@ -104,7 +105,7 @@ def replay(archive, destination, *, prepared=None):
                     print(key,type(exc).__name__,flush=True)
                     counts['error']+=1
                     continue
-                result=dict(id=key,fingerprint=fingerprint,status=status,answer=answer,seconds=round(perf_counter()-start,3))
+                result=dict(id=key,fingerprint=fingerprint,status=status,answer=answer,audit=audit,seconds=round(perf_counter()-start,3))
                 tmp=target.with_suffix('.tmp')
                 tmp.write_text(json.dumps(result,ensure_ascii=False),encoding='utf8')
                 tmp.replace(target)
@@ -121,5 +122,5 @@ def replay(archive, destination, *, prepared=None):
 
 if __name__=='__main__':
     root=Path('.financial_data')
-    raise SystemExit(replay(root/'dual-p24-original', root/'selection-p24-v2',
+    raise SystemExit(replay(root/'dual-p24-original', root/'selection-p24-v3',
                             prepared=prepared_resolver(root)))

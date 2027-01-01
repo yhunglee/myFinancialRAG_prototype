@@ -4,10 +4,13 @@
 啟發式檢查，可能漏掉跨句解釋或無標頭續頁；無法證明翻譯、因果方向或語意蘊涵。
 """
 import re
+from decimal import localcontext
 from typing import Literal
 
 from openai import LengthFinishReasonError
 from pydantic import BaseModel, ConfigDict
+
+from financial_calculator import ground_operand
 
 
 class Selection(BaseModel):
@@ -28,7 +31,8 @@ EXEC = re.compile(r'(?:A\s*[-–—:]\s*)?(?:Dr\. |Mr\. |Ms\. )?[A-Z][\w.-]+(?: 
 TURN = re.compile(r'^(?:[QA]\s*[-–—:]|question\b|speaker\b|operator\b|analyst\b|unknown\b|unidentified\b|\[?Q&A|'
                   r'(?-i:(?:[A-Z][\w.-]+ ){1,4}[A-Z][\w.-]+[:,]))', re.I)
 FUTURE = re.compile(r'\b(?:expect\w*|anticipat\w*|forecast\w*|will|would|could|may|guidance|outlook|projected|likely)\b', re.I)
-CAUSAL = re.compile(r'\b(?:because|due to|driven by|attribut\w* to|thanks to|reflect\w*|result\w* (?:in|from)|'
+CAUSAL = re.compile(r'\b(?:^given [^,;.!?]+, we (?:anticipate|expect)|(?:was|were) supported by|'
+                    r'because|due to|driven by|attribut\w* to|thanks to|reflect\w*|result\w* (?:in|from)|'
                     r'caus\w*|led to|lead\w* to|boost\w*|reduc\w*|impact\w*|affect\w*|drove|drive\w*|offset|benefit\w*)\b', re.I)
 
 
@@ -114,6 +118,49 @@ def _options(question, pairs, prepared=None):
     return '\n'.join(lines), options
 
 
+# 財測是比較基準時，只移除該片語；同一句的其他展望仍需核對。
+HISTORICAL_GUIDANCE = re.compile(
+    r'\b(?:exceeded|(?:came in|were|was) at)\s+'
+    r'(?:(?:the )?(?:high[- ]end|mid[- ]point) of )?(?:our |the )?guidance\b', re.I)
+
+
+def _forecast_flags(sentence, answer):
+    comparison = HISTORICAL_GUIDANCE.search(sentence)
+    if comparison and not re.search(r'\b(?:if|unless|assuming|whether)\b', sentence, re.I):
+        sentence = HISTORICAL_GUIDANCE.sub('', sentence)
+        # 同一實績可同時對照財測上緣與中點。
+        sentence = re.sub(r'\babove the mid[- ]point of (?:our |the )?guidance\b', '', sentence, flags=re.I)
+        sentence, count = re.subn(r'\bbetter-than-expected\b', '', sentence, flags=re.I)
+        if count:
+            answer = answer.replace('超出預期', '')
+    return bool(FUTURE.search(sentence)), bool(re.search('預計|預期|預估|預測|展望|可能|可望|將|明年|下季', answer))
+
+
+def _numbers_supported(sentence, answer):
+    numbers = r'\d+(?:\.\d+)?%?'
+    source = re.findall(numbers, sentence)
+    stated = re.findall(numbers, answer)
+    # 同樣的數字不代表同樣的金額。縮寫換算只接受單一、明示幣別的金額。
+    if stated and re.search(r'US\$\s*\d+(?:\.\d+)?\s*bn\b', sentence, re.I):
+        # 金額與年增率分開比對，避免把數量級誤當百分比。
+        amounts = [v for v in source if not v.endswith('%')]
+        claims = [v for v in stated if not v.endswith('%')]
+        rates = [v for v in stated if v.endswith('%')]
+        if (len(amounts) != 1 or len(claims) != 1 or len(amounts[0]) > 40 or len(claims[0]) > 40
+                or not re.search(r'\d\s*億美元', answer) or len(rates) > 1 or not set(rates) <= set(source)):
+            return False
+        if rates and (bool(re.search(r'more than\s+' + re.escape(rates[0]), sentence, re.I))
+                      != bool(re.search('超過' + re.escape(rates[0]), answer))):
+            return False
+        expanded = re.sub(r'(?<=\d)\s*bn\b', ' billion', sentence, flags=re.I)
+        with localcontext() as ctx:
+            ctx.prec = 50
+            a, b = (ground_operand({'answer': text, 'evidence_id': 'quote'}) for text in (expanded, answer))
+        return bool(a and b and a['currency'] == b['currency'] == 'USD'
+                    and a['normalized_value'] == b['normalized_value'])
+    return set(stated) <= set(source)
+
+
 def _validate(question, claim, quote):
     answer = claim.answer.strip()
     sentence = ' '.join(quote.split())
@@ -123,12 +170,12 @@ def _validate(question, claim, quote):
     if not re.search('[一-鿿]{2}', answer) or len(answer) > 150 or re.search(
             r'[\r\n\[\]「」]|https?:|管理層|管理階層|高層|公司表示|主管|董事長|總經理|分析師|執行長|財務長|CEO|CFO', answer, re.I):
         raise ValueError('需提供無引文、無講者歸屬的中文答案')
-    if set(re.findall(r'\d+(?:\.\d+)?%?', answer)) - set(re.findall(r'\d+(?:\.\d+)?%?', sentence)):
+    if not _numbers_supported(sentence, answer):
         raise ValueError('數字缺乏原文支持')
-    predicted = bool(re.search('預計|預期|預估|預測|展望|可能|可望|將', answer))
+    future, predicted = _forecast_flags(sentence, answer)
     if predicted and re.search('已經|已實現|實績|實際達成', answer):
         raise ValueError('混用預測與實績')
-    if claim.forecast != predicted or bool(FUTURE.search(sentence)) != predicted:
+    if claim.forecast != predicted or future != predicted:
         raise ValueError('預測與實績不符')
     cause = re.search('原因|為何|為什麼|歸因|哪些因素|何種因素', question)
     effect = re.search('影響|效果|後果|帶來什麼|導致什麼', question)
@@ -139,7 +186,7 @@ def _validate(question, claim, quote):
     return answer
 
 
-def respond(question, pairs, client, model, *, prepared=None):
+def respond(question, pairs, client, model, *, prepared=None, audit=None):
     prompt, options = _options(question, pairs, prepared)
     if not options:
         raise ValueError('無可用的同季原句或無法核實講者')
@@ -152,6 +199,11 @@ def respond(question, pairs, client, model, *, prepared=None):
     if not response.choices or response.choices[0].finish_reason != 'stop':
         raise ValueError('未取得完整回答')
     claim = response.choices[0].message.parsed
+    # 只供本機實驗回放，保留遭拒的選句與解讀，不把它當成已驗證答案。
+    if audit is not None and claim is not None:
+        audit['selection'] = claim.model_dump()
+        if claim.sentence_id in options:
+            audit['quote'] = options[claim.sentence_id][0]
     if claim is None or claim.relation == 'abstain' or claim.sentence_id not in options:
         raise ValueError('證據不足或無法定位原句')
     quote, md = options[claim.sentence_id]

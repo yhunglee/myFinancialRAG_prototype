@@ -150,3 +150,86 @@ def test_resolver_rejects_modified_pdf_and_wrong_revision(tmp_path):
     md = dict(CALL, revision='rev', ticker='2454', source='source')
     assert not resolve(CAUSE, md)
     assert not resolve(CAUSE, dict(md, revision='other'))
+
+
+@pytest.mark.parametrize('sentence', [
+    'Sales exceeded our guidance due to stronger orders.',
+    'Sales came in at the high end of guidance thanks to better-than-expected orders.',
+    'Sales were at the high-end of our guidance range, driven by higher orders.',
+    'Sales were supported by strong orders.',
+])
+def test_historical_sales_drivers(sentence):
+    answer = '訂單強勁帶動銷售'
+    assert respond('銷售成長原因？', [(sentence, MD)], mock_client(answer=answer), 'B').startswith(answer)
+
+
+@pytest.mark.parametrize('sentence', [
+    'Sales will exceed guidance due to stronger orders.',
+    'Sales exceeded guidance but we expect weaker orders due to inflation.',
+    'Sales exceeded guidance, and guidance was raised due to orders.',
+    'Sales exceeded guidance due to expected orders.',
+    'Sales were not supported by orders.',
+    'Orders and sales grew in the same period.',
+])
+def test_no_unqualified_inference(sentence):
+    with pytest.raises(ValueError):
+        respond('銷售成長原因？', [(sentence, MD)], mock_client(answer='訂單強勁帶動銷售'), 'B')
+
+
+@pytest.mark.parametrize('sentence, answer', [
+    ('Sales exceeded guidance due to orders.', '預期訂單將帶動營收'),
+    ('Sales exceeded guidance, but demand will slow.', '銷售超標'),
+    ('Sales exceeded guidance due to better-than-expected orders.', '預期銷售超出預期'),
+    ('Sales exceeded guidance due to orders.', '明年銷售超出預期'),
+    ('If sales exceeded guidance, we would add staff.', '銷售超過財測'),
+])
+def test_comparison_does_not_erase_other_forecasts(sentence, answer):
+    with pytest.raises(ValueError, match='預測'):
+        respond('銷售表現？', [(sentence, MD)], mock_client(answer=answer, relation='fact'), 'B')
+
+
+def test_forecast_with_explicit_reason_stays_forecast():
+    sentence = 'Given the long certification cycle, we anticipate delayed shipments.'
+    answer = '因認證期長，預期出貨延後'
+    assert respond('為何延後？', [(sentence, MD)], mock_client(answer=answer, forecast=True), 'B').startswith(answer)
+    with pytest.raises(ValueError):
+        respond('為何延後？', [(sentence, MD)], mock_client(answer='認證期長導致出貨延後'), 'B')
+
+
+def test_comparative_expectation_is_not_a_projection():
+    sentence = 'Sales exceeded guidance thanks to better-than-expected orders.'
+    answer = '訂單超出預期帶動銷售'
+    assert respond('銷售成長原因？', [(sentence, MD)], mock_client(answer=answer), 'B').startswith(answer)
+
+
+def test_rejected_claim_is_available_for_local_audit():
+    audit = {}
+    with pytest.raises(ValueError, match='預測'):
+        respond('銷售成長原因？', [('Sales will grow due to orders.', MD)], mock_client(), 'B', audit=audit)
+    assert audit['selection']['sentence_id'] == 1
+    assert audit['selection']['forecast'] is False
+    assert audit['quote'] == 'Sales will grow due to orders.'
+
+@pytest.mark.parametrize('answer, valid', [
+    ('營收約為20億美元', True), ('營收約為2億美元', False), ('營收約為20億台幣', False),
+    ('營收約為20億美元，年增20%', False), ('營收約為負20億美元', False),
+])
+def test_billion_conversion_needs_currency_and_scale(answer, valid):
+    pairs = [('Revenue rose to approximately US$2bn.', MD)]
+    client = mock_client(answer=answer, relation='fact')
+    if valid:
+        assert respond('營收多少？', pairs, client, 'B').startswith(answer)
+    else:
+        with pytest.raises(ValueError, match='數字'):
+            respond('營收多少？', pairs, client, 'B')
+
+@pytest.mark.parametrize('rate, valid', [('超過12%', True), ('超過13%', False), ('12%', False)])
+def test_amount_and_growth_are_separate(rate, valid):
+    pairs = [('We expect US$5bn in revenue, up more than 12%.', MD)]
+    answer = '預期營收50億美元，年增' + rate
+    client = mock_client(answer=answer, relation='fact', forecast=True)
+    if valid:
+        assert respond('營收展望？', pairs, client, 'B').startswith(answer)
+    else:
+        with pytest.raises(ValueError, match='數字'):
+            respond('營收展望？', pairs, client, 'B')
