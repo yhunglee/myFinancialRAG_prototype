@@ -14,6 +14,10 @@ FIELDS = {'本益比':('pe_ratio','倍'), '股價淨值比':('pb_ratio','倍'), 
 
 def intent(question):
     text = re.sub(r'\s+', '', question).rstrip('？?。')
+    # 交易日在前時僅接受單一估值查詢；不將截止日誤認為交易日。
+    pb = re.fullmatch(rf'(?:請)?(?:查詢|查一下|查)?({DAY})(?:收盤後)?[，,]?({NAME})的(?:P/B|PB|股價淨值比)(?:是|為)?(?:幾|多少)倍', text, re.I)
+    if pb:
+        return 'value',pb[1],'股價淨值比',[pb[2]]
     m = re.fullmatch(rf'({NAME})({DAY})的?(本益比|股價淨值比|殖利率)(?:為|是)?多少(倍|%)?', text)
     if m and (not m[4] or m[4]==FIELDS[m[3]][1]):
         return 'value',m[2],m[3],[m[1]]

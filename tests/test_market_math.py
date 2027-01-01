@@ -21,6 +21,8 @@ def test_history_and_company(tmp_path,monkeypatch):
 
 
 def test_unsupported():
+    assert intent('請查一下 2026-12-29 收盤後，台積電的 P/B 是幾倍？') == ('value','2026-12-29','股價淨值比',['台積電'])
+    assert not intent('截至 2026-12-29 台積電的 P/B 是幾倍？')
     assert not intent('甲2024年5月營收比2月增減多少？')
     assert not intent('甲2024-01-01本益比多少%？')
     assert not intent('甲2024-01-01本益比多少倍？為什麼？')
