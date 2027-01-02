@@ -188,9 +188,10 @@ def build_agent_graph():
     service = analyst_nodes.rag_service
     q = state['question']
     vec = service.embedding_model.encode([q], normalize_embeddings=True)[0].tolist()
-    pairs = focused_evidence.retrieve(service.collection, focused_evidence.scope(q), vec)
+    reserve = []
+    pairs = focused_evidence.retrieve(service.collection, focused_evidence.scope(q), vec, question=q, reserve=reserve)
     try:
-      result = finish([focused_evidence.respond(q, pairs, client, focused_evidence.analyst_model(MODEL_NAME))], [])
+      result = finish([focused_evidence.respond(q, pairs, client, focused_evidence.analyst_model(MODEL_NAME), reserve=reserve)], [])
     except ValueError as exc:
       result = finish([], [str(exc)])
     return dict(result, focused_contexts=[dict(text=t,metadata=m) for t,m in pairs])

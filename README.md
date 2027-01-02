@@ -1111,9 +1111,9 @@ Python
    * 實驗入口：在 Windows CMD 執行 `set RAG_FILING_STORE=1`、`set RAG_NATIVE_RELEASE=1` 再執行 `start_chainlit.bat`。只影響新對話中可由 `release_math.intent` 明確解析的新聞稿差額題。`set RAG_NATIVE_RELEASE=` 後重啟即可恢復直接運算。
    * Python 限定資料範圍與工具順序，模型可停止或請求工具。最多查一次、算一次，再由模型停止；無效或未完成時拒答。不是自由規劃的研究代理。`python -m RAGAS_folder.check_native` 以本機 `local_model` 實測問候及一題差額；加 `--offline` 使用模擬呼叫回放 76 題。兩者都需要本機 P0-4 封存，不等於完整 Graph 測試。
 
-單季歸因：若引文不符或特定主題、展望範圍不合，最多在同一批候選中重選一次，沒有重新檢索。模型明確拒答時不重選。詞彙檢查不能保證翻譯及因果解讀正確。
+單季歸因：若引文不符或特定主題、展望範圍不合，最多重選一次。法說會重選可從同公司同季已讀資料補入最多 8 段主題相符的候選，不再查向量庫；原排名不變。達財測上緣不等於超過財測。模型明確拒答時不重選。詞彙檢查不能保證翻譯及因果解讀正確。
 
-**Experimental native calls:** Only supported release differences use this opt-in path. Python validates scope, source values and operation. Set `RAG_FILING_STORE=1` and `RAG_NATIVE_RELEASE=1` before launch; unset the latter to revert. Focused attribution can retry sentence selection once against the same candidates, not a new retrieval.
+**Experimental native calls:** Only supported release differences use this opt-in path. Python validates scope, source values and operation. Set `RAG_FILING_STORE=1` and `RAG_NATIVE_RELEASE=1` before launch; unset the latter to revert. Focused attribution retries sentence selection at most once. Transcript retries may append up to eight topic matches from the same scoped document pool without another vector query. Reaching the high end of guidance is not a beat.
 
 ## 系統需求
 

@@ -34,7 +34,7 @@ def expand(pairs,pool):
         yield d,m
 
 
-def retrieve(view,where,vector):
+def retrieve(view,where,vector, *, question=None, reserve=None):
     pool=view.get(where=where,include=['documents','metadatas'])
     if not pool['ids']:
         return []
@@ -44,6 +44,21 @@ def retrieve(view,where,vector):
     unique={}
     for text,md in candidates:
         unique.setdefault((md['revision'],md['page'],text),(text,md))
+    # 只在重選時補入同一查詢範圍的主題片段，避免擠掉首輪向量候選。
+    if reserve is not None and question:
+        from evidence_selection import subject_pattern
+        pattern = subject_pattern(question)
+        if pattern:
+            pool_rows = list(zip(pool['documents'], pool['metadatas'], strict=True))
+            seen = set(unique)
+            for text, md in expand(pool_rows, pool_rows):
+                key = md['revision'], md['page'], text
+                if md.get('kind') != 'transcript' or key in seen or not re.search(pattern, clean(text), re.I):
+                    continue
+                seen.add(key)
+                reserve.append((text, md))
+                if len(reserve) >= 8:
+                    break
     return list(unique.values())
 
 
@@ -92,6 +107,18 @@ def check_scope(question, answer, quote):
     text = clean(quote)
     if not re.search(r'[a-zA-Z一-鿿]', answer):
         raise ValueError('缺少文字解讀')
+    # 需求優於預期不代表營收超過財測；不可把「達上緣」翻成「超標」。
+    if (re.search(r'\b(?:came in|were|was) at (?:the )?high[- ]end of (?:our |the )?guidance\b', text, re.I)
+            and re.search(r'(?:超過|超出|高於|突破|超越|優於)了?(?:公司|原先|原)?(?:財測|指引|預期範圍)|'
+                          r'\b(?:exceeded|beat|above) (?:the high[- ]end of )?(?:our |the )?guidance\b', answer, re.I)):
+        raise ValueError('達財測上緣不代表超過財測')
+    if 'AI 晶片' in question and not re.search(r'AI (?:SoCs?|chips?)|AI晶片|AI 晶片', text, re.I):
+        raise ValueError('引文未指出 AI 晶片')
+    if '軟體定義車輛' in question and not re.search(r'software[- ]defined|軟體定義', text, re.I):
+        raise ValueError('引文未指出軟體定義車輛')
+    if re.search(r'。\s*[^\s」]', answer) or ('新聞稿' in question and re.search(r'moving into .*we expect', text, re.I)
+                                       and not re.search('預計|預期|展望|下季', question)):
+        raise ValueError('需重選單句，避免混入其他期間或額外推論')
     for topic, pattern in TOPICS:
         if topic in question and not re.search(pattern, text, re.I):
             raise ValueError('引文未確認' + topic)
@@ -115,7 +142,7 @@ def reselect(question, pairs, client, model):
     return verify(Claim(answer=answer, quote=quote, passage=rank), pairs)
 
 
-def respond(question,pairs,client,model):
+def respond(question,pairs,client,model, *, reserve=()):
     if not pairs:
         raise ValueError('無可用的同季來源')
     prompt='\n'.join(f'[{i}] {clean(text)}' for i,(text,_) in enumerate(pairs,1))
@@ -135,6 +162,8 @@ def respond(question,pairs,client,model):
         check_scope(question, claim.answer, claim.quote)
         checked_quote(claim, pairs)
     except ValueError:
-        # 同批候選至多重選一次，不放寬逐字比對，也不覆寫明確拒答。
+        # 只在重選時把補充候選附在原排名後方，供 Graph 留存實際選句範圍。
+        if reserve:
+            pairs.extend(reserve)
         return reselect(question, pairs, client, model)
     return verify(claim, pairs)

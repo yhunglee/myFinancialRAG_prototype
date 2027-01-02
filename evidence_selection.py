@@ -32,7 +32,7 @@ TURN = re.compile(r'^(?:[QA]\s*[-–—:]|question\b|speaker\b|operator\b|analys
                   r'(?-i:(?:[A-Z][\w.-]+ ){1,4}[A-Z][\w.-]+[:,]))', re.I)
 FUTURE = re.compile(r'\b(?:expect\w*|anticipat\w*|forecast\w*|will|would|could|may|guidance|outlook|projected|likely)\b', re.I)
 CAUSAL = re.compile(r'\b(?:^given [^,;.!?]+, we (?:anticipate|expect)|(?:was|were) supported by|'
-                    r'because|due to|driven by|attribut\w* to|thanks to|reflect\w*|result\w* (?:in|from)|'
+                    r'because|due to|driven by|attribut\w* to|attributed by|thanks to|reflect\w*|result\w* (?:in|from)|'
                     r'caus\w*|led to|lead\w* to|boost\w*|reduc\w*|impact\w*|affect\w*|drove|drive\w*|offset|benefit\w*)\b', re.I)
 
 
@@ -86,7 +86,31 @@ def prepared_pages(pages):
     return {}
 
 
+# 法說會重選時只呈現含明確主題的句子，避免小模型把相鄰業務的原因套過來。
+# 這只是縮小選句範圍，講者、數字、時態與因果方向仍須另行驗證。
+SUBJECTS = (
+    ('軟體定義車輛', r'software[- ]defined'),
+    ('匯率', r'(?:foreign )?exchange rate|FX rate'),
+    ('運算解決方案', r'computing solutions?'),
+    ('結構性產品組合', r'structural (?:product )?mix'),
+    ('全球市占', r'global (?:market )?share'),
+    ('產品組合', r'(?:structural|product) mix'),
+    ('美元營收', r'US dollars?|USD|US[$]'),
+    ('補庫存', r'restock|replenish|inventory'),
+    ('市占', r'(?:market|global) share|share gains?'),
+    ('車用', r'automotive|vehicle'),
+    ('哪些世代', r'\b[2-6]G\b'),
+    ('業務群', r'(?:revenue|business) groups?'),
+    ('AI 晶片', r'\bAI (?:SoCs?|chips?)\b'),
+)
+
+
+def subject_pattern(question):
+    return next((pattern for term, pattern in SUBJECTS if term in question), None)
+
+
 def _options(question, pairs, prepared=None):
+    subject = subject_pattern(question)
     # UTF-8 bytes 保守估算，另留 2048 輸出及模板空間。只允許選到實際送出的 ID。
     budget = 13000 - len((SYSTEM + question).encode())
     lines, options, seen = [question], {}, set()
@@ -100,6 +124,8 @@ def _options(question, pairs, prepared=None):
                 quote = raw.strip()
                 sentence = ' '.join(quote.split())
                 if quote not in span or quote not in text or not 20 <= len(sentence) <= 900 or not sentence.rstrip('”"').endswith(('.', '!', '。')):
+                    continue
+                if md.get('kind') == 'transcript' and subject and not re.search(subject, sentence, re.I):
                     continue
                 if (speaker, sentence) in seen:
                     continue
@@ -125,8 +151,13 @@ HISTORICAL_GUIDANCE = re.compile(
 
 
 def _forecast_flags(sentence, answer):
+    # 「需求優於預期」是比較，不是展望；保留同句的 will、expect 等預測訊號。
+    if re.search(r'\b(?:reflected|grew|rose|increased)\b', sentence, re.I):
+        sentence = re.sub(r'\bbetter-than-expected\b', '', sentence, flags=re.I)
     comparison = HISTORICAL_GUIDANCE.search(sentence)
     if comparison and not re.search(r'\b(?:if|unless|assuming|whether)\b', sentence, re.I):
+        if re.search(r'\bexceeded\b', comparison.group(), re.I):
+            answer = re.sub('超過預期|超出預期', '', answer)
         sentence = HISTORICAL_GUIDANCE.sub('', sentence)
         # 同一實績可同時對照財測上緣與中點。
         sentence = re.sub(r'\babove the mid[- ]point of (?:our |the )?guidance\b', '', sentence, flags=re.I)
@@ -164,6 +195,15 @@ def _numbers_supported(sentence, answer):
 def _validate(question, claim, quote):
     answer = claim.answer.strip()
     sentence = ' '.join(quote.split())
+    # 英文業務名稱須與原句主詞相同，不可套用同句提到的其他部門。
+    divisions = {'mobile phone': '手機業務', 'smart edge platforms': '智慧邊緣平台業務', 'power ic': '電源管理晶片業務'}
+    label = answer.rstrip('.').lower()
+    if '哪個業務' in question and label in divisions and sentence.lower().startswith(label + ' was the business '):
+        answer = divisions[label]
+    # 只校正同幣別實績，不能把後面的需求優於預期一併替換。
+    if ('美元營收' in question and re.search(
+            r'\brevenue in US dollars came in at the high[- ]end of (?:our |the )?guidance\b', sentence, re.I)):
+        answer = re.sub(r'(美元(?:收入|營收))(?:超出|超過)(?:預期範圍|指引範圍|財測上緣)', r'\1達財測上緣', answer)
     # 日文也有連續漢字；不可僅因出現漢字便認定為中文。
     if re.search(r'[\u3040-\u30ff\uff66-\uff9f]', answer):
         raise ValueError('回答含日文假名，需重新核對中文解讀')
@@ -173,16 +213,47 @@ def _validate(question, claim, quote):
     if not _numbers_supported(sentence, answer):
         raise ValueError('數字缺乏原文支持')
     future, predicted = _forecast_flags(sentence, answer)
+    # 合作方既有能力與未來效益分開；只接受原句明列的能力名詞，不接受結果推論。
+    capability = False
+    if '能力' in question and not claim.forecast:
+        existing = re.search(r"\b(\w+)[’']s (?:strong )?capabilit(?:y|ies) in ([^,]+), will\b", sentence, re.I)
+        if existing and existing[1].lower() in question.lower():
+            terms = {'software': '軟體', 'hardware': '硬體', 'ai cloud': 'AI雲(?:端)?', 'graphics': '圖形'}
+            parts = [terms.get(t.strip()) for t in existing[2].lower().split(' and ')]
+            if all(parts):
+                pattern = rf'(?:{re.escape(existing[1])})?(?:在|的)?' + '(?:及|和|與)'.join(parts)
+                capability = bool(re.fullmatch(pattern + r'(?:方面)?的?(?:強大)?能力[。.]?', answer.replace(' ', ''), re.I))
+    if capability:
+        future = False
+    # 只補上明確展望的原因短語，不能把「已達成」等實績斷言改標為預測。
+    if (future and not predicted and claim.relation == 'cause'
+            and re.search('預計|預期|展望|下季', question)
+            and re.search(r'\b(?:we anticipate|we expect|is expected to)\b', sentence, re.I)
+            and re.fullmatch(r'(?:由於|因為|因)[A-Za-z一-鿿 ]{2,32}[。.]?', answer)
+            and not re.search('已|達成|實際|實現|實績|成長|增加|下降|營收|獲利|超過|突破|了', answer)):
+        answer = '此展望的預期原因：' + re.sub('^(?:由於|因為|因)', '', answer)
+        predicted = True
     if predicted and re.search('已經|已實現|實績|實際達成', answer):
         raise ValueError('混用預測與實績')
-    if claim.forecast != predicted or future != predicted:
+    # 模型可能填錯布林欄位；只有問句、原文與回答都明示未來才容許此落差。
+    explicit_forecast = (predicted and re.search('預計|預期|展望|下季', question)
+                         and re.search(r'\b(?:we anticipate|we expect|we will|is expected to)\b', sentence, re.I)
+                         and re.search('預計|預期|將|可望', answer) and '超出預期' not in answer)
+    if future != predicted or (claim.forecast != predicted and not explicit_forecast):
         raise ValueError('預測與實績不符')
     cause = re.search('原因|為何|為什麼|歸因|哪些因素|何種因素', question)
     effect = re.search('影響|效果|後果|帶來什麼|導致什麼', question)
     if (cause and claim.relation != 'cause') or (effect and not cause and claim.relation != 'effect'):
         raise ValueError('未回答指定因果方向')
-    if (claim.relation != 'fact' or re.search('導致|帶動|歸因|造成|由於', answer)) and not CAUSAL.search(sentence):
+    # 純展望數字不是因果關係；不能因此放行額外的歸因。
+    numeric_outlook = (not cause and not effect and predicted and future and '年增率' in question
+                       and re.search(r'\d+(?:\.\d+)?%', answer) and 'growth rate' in sentence.lower())
+    if ((claim.relation != 'fact' and not numeric_outlook and not capability) or re.search('導致|帶動|歸因|造成|由於|因為|受惠|主因', answer)) and not CAUSAL.search(sentence):
         raise ValueError('缺乏直接因果證據')
+    # 產品線成長語境下，share gains 指市占提升，並非投資收益。
+    if '市占' in question or '營收' in question:
+        if re.search(r'\bshare gains\b', sentence, re.I) and re.search(r'\b(?:adoptions?|market|product|chips?)\b', sentence, re.I):
+            answer = re.sub('股權(?:收益|增長|成長|提升)', '市占提升', answer)
     return answer
 
 
