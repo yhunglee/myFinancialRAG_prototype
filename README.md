@@ -1102,6 +1102,19 @@ Python
    * 更多季度
    * 更多台股與美股資料
 
+9. **原生工具呼叫（Native Tool Calling）**
+
+   * 在現有結構化輸出流程之外，透過 `tools` 宣告財報檢索與金融計算工具，讓模型依問題回傳 `tool_calls`，也可選擇不呼叫工具。
+   * 由 Python 驗證工具名稱與參數、執行工具並回傳結果。沿用現有的原文取值、期間與幣別檢查及精確計算，不讓模型自行補算。
+   * 使用 LM Studio 實測「先查財報、再算差額」與不需工具的問題，確認無效參數、證據不足或達到呼叫上限時能安全停止。
+
+   * 實驗入口：在 Windows CMD 執行 `set RAG_FILING_STORE=1`、`set RAG_NATIVE_RELEASE=1` 再執行 `start_chainlit.bat`。只影響新對話中可由 `release_math.intent` 明確解析的新聞稿差額題。`set RAG_NATIVE_RELEASE=` 後重啟即可恢復直接運算。
+   * Python 限定資料範圍與工具順序，模型可停止或請求工具。最多查一次、算一次，再由模型停止；無效或未完成時拒答。不是自由規劃的研究代理。`python -m RAGAS_folder.check_native` 以本機 `local_model` 實測問候及一題差額；加 `--offline` 使用模擬呼叫回放 76 題。兩者都需要本機 P0-4 封存，不等於完整 Graph 測試。
+
+單季歸因：若引文不符或特定主題、展望範圍不合，最多在同一批候選中重選一次，沒有重新檢索。模型明確拒答時不重選。詞彙檢查不能保證翻譯及因果解讀正確。
+
+**Experimental native calls:** Only supported release differences use this opt-in path. Python validates scope, source values and operation. Set `RAG_FILING_STORE=1` and `RAG_NATIVE_RELEASE=1` before launch; unset the latter to revert. Focused attribution can retry sentence selection once against the same candidates, not a new retrieval.
+
 ## 系統需求
 
 本專案以地端執行為主要設計目標。

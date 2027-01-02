@@ -57,13 +57,18 @@ def clean(text):
     return ' '.join(unicodedata.normalize('NFKC',text).replace('\xad','').split())
 
 
-def verify(claim,pairs):
+def checked_quote(claim,pairs):
     if not claim or not 1<=claim.passage<=len(pairs):
         raise ValueError('無法定位原文')
     text,md=pairs[claim.passage-1]
     quote=clean(claim.quote)
     if not claim.answer.strip() or len(quote)<20 or quote not in clean(text):
         raise ValueError('無法逐字核對引文')
+    return quote, md
+
+
+def verify(claim,pairs):
+    quote, md = checked_quote(claim, pairs)
     trace.record('quote', [dict(passage=claim.passage, text=quote, metadata=md)], claim.answer.strip(), None)
     link=f"[{md['ticker']} {md['year']}{md['quarter']} p.{md['page']}]({md['source']})"
     return f'{claim.answer.strip()}\n\n{link}：「{quote}」'
@@ -72,6 +77,42 @@ def verify(claim,pairs):
 def analyst_model(default):
     # 僅切換單季歸因；未啟用雙模型時沿用既有設定，避免改動基準與裁判。
     return os.getenv('RAG_ANALYST_MODEL','').strip() or default
+
+
+# 只檢查問題明確限定的範圍，不能把全公司或另一部門的成長原因套過來。
+TOPICS = (
+    ('運算解決方案', r'computing solutions?|運算解決方案|運算方案'),
+    ('可服務市場', r'addressable market|可服務市場|可觸及市場'),
+    ('產品組合', r'(?:product|structural) mix|產品組合'),
+    ('美元營收', r'US dollars?|USD|US[$]|美元'),
+)
+
+
+def check_scope(question, answer, quote):
+    text = clean(quote)
+    if not re.search(r'[a-zA-Z一-鿿]', answer):
+        raise ValueError('缺少文字解讀')
+    for topic, pattern in TOPICS:
+        if topic in question and not re.search(pattern, text, re.I):
+            raise ValueError('引文未確認' + topic)
+    if ('下季' in question and not re.search(
+            r'\b(?:expect\w*|anticipat\w*|will|outlook|forecast|next quarter|projected)\b|預計|預期|展望|下季', text, re.I)):
+        raise ValueError('引文未支持下季展望')
+    if ('財測' in question and not re.search('預期|預計|展望|下季', question)
+            and re.search(r'\b(?:we expect|will|forecast|expected to)\b|預計|預估|展望', text, re.I)):
+        raise ValueError('不能用展望回答實績')
+
+
+def reselect(question, pairs, client, model):
+    from evidence_selection import select, prepared_resolver
+    from pathlib import Path
+    root = Path('.financial_data')
+    prepared = prepared_resolver(root) if (root / 'filings.sqlite3').is_file() else None
+    answer, quote, md = select(question, pairs, client, model, prepared=prepared)
+    check_scope(question, answer, quote)
+    # 選句只回傳原始候選的 metadata；重新定位原排名後才記錄採用證據。
+    rank = next(i for i, (text, meta) in enumerate(pairs, 1) if meta is md and quote in text)
+    return verify(Claim(answer=answer, quote=quote, passage=rank), pairs)
 
 
 def respond(question,pairs,client,model):
@@ -85,4 +126,15 @@ def respond(question,pairs,client,model):
                   {'role':'user','content':question+'\n'+prompt}])
     except LengthFinishReasonError as exc:
         raise ValueError('回答遭截斷，無法核實引文') from exc
-    return verify(response.choices[0].message.parsed,pairs)
+    if not response.choices or response.choices[0].finish_reason != 'stop':
+        raise ValueError('未取得完整回答')
+    claim = response.choices[0].message.parsed
+    if not claim or not 1 <= claim.passage <= len(pairs) or not claim.answer.strip() or not claim.quote.strip():
+        raise ValueError('證據不足或無法定位原文')
+    try:
+        check_scope(question, claim.answer, claim.quote)
+        checked_quote(claim, pairs)
+    except ValueError:
+        # 同批候選至多重選一次，不放寬逐字比對，也不覆寫明確拒答。
+        return reselect(question, pairs, client, model)
+    return verify(claim, pairs)

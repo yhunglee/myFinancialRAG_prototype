@@ -152,7 +152,16 @@ def build_agent_graph():
 
   def calculate_release(state):
     try:
-      result = release_math.answer(analyst_nodes.rag_service.collection, release_math.intent(state['question']))
+      import os
+      question = state['question']
+      view = analyst_nodes.rag_service.collection
+      task = release_math.intent(question)
+      if os.getenv('RAG_NATIVE_RELEASE') == '1' and task[0] == 'subtract':
+        from agent_node import client, MODEL_NAME
+        import native_release
+        result = native_release.run(question, view, client, MODEL_NAME)
+      else:
+        result = release_math.answer(view, task)
     except ValueError as exc:
       return finish([], [str(exc)])
     return finish([result], [])

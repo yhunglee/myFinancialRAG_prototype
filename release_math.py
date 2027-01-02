@@ -158,7 +158,7 @@ def load(view, code, period, sources_used=None):
     return facts, sources.pop()[1]
 
 
-def answer(view, task):
+def collect_inputs(view, task):
     op, keys=task
     sources_used, operands = {}, []
     values, citations, cache=[], [], {}
@@ -175,6 +175,16 @@ def answer(view, task):
             operands.append(dict(sources_used[code,period,label], value=str(value), unit=unit,
                                  ticker=code, period=period, metric=label))
         citations.append(f'[{code} {period} {label}]({url})：{value:f} {unit}')
+    return values, operands, citations, unit
+
+
+def answer(view, task):
+    return render_inputs(task, collect_inputs(view, task))
+
+
+def render_inputs(task, inputs):
+    op, keys = task
+    values, operands, citations, unit = inputs
     with localcontext() as ctx:
         ctx.prec=50
         result=compute(op,values)

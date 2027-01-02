@@ -7,57 +7,8 @@ from time import perf_counter
 
 from openai import OpenAI, OpenAIError
 from dual_models import B, session
-from evidence_selection import respond
+from evidence_selection import prepared_resolver, respond
 from focused_evidence import clean
-
-
-def prepared_resolver(root):
-    """同版 PDF 僅供核對講者；實際送出的句子仍須完整存在原候選。"""
-    import re
-    import sqlite3
-    from functools import lru_cache
-    from evidence_selection import prepared_pages
-
-    @lru_cache(maxsize=16)
-    def load(revision, ticker, period, source):
-        import pypdfium2 as pdf
-        db = sqlite3.connect((root / 'filings.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
-        try:
-            row = db.execute("SELECT digest FROM filings WHERE id=? AND ticker=? AND period=? "
-                             "AND url=? AND kind='transcript'", (revision, ticker, period, source)).fetchone()
-        finally:
-            db.close()
-        if not row or ticker != '2454' or not re.fullmatch(r'[0-9]{4}Q[1-4]', period):
-            return [], {}
-        path = root / 'raw' / f'{ticker}_{period}_transcript.pdf'
-        if not path.is_file():
-            return [], {}
-        raw = path.read_bytes()
-        if sha256(raw).hexdigest() != row[0]:
-            return [], {}
-        with pdf.PdfDocument(raw) as doc:
-            pages = [page.get_textpage().get_text_bounded().replace('\r', '').strip() for page in doc]
-        return pages, prepared_pages(pages)
-
-    def resolve(text, md):
-        pages, blocks = load(md['revision'], md['ticker'], f"{md['year']}{md['quarter']}", md['source'])
-        n = md['page']
-        if n not in blocks or pages[n-1].count(text) != 1:
-            return []
-        page = pages[n-1]
-        start = page.index(text)
-        # 只接受位於這個候選範圍的原文，避免同頁重複句跨講者借用。
-        result = []
-        for speaker, block in blocks[n]:
-            if page.count(block) != 1:
-                continue
-            offset = page.index(block)
-            left, right = max(start, offset), min(start + len(text), offset + len(block))
-            if left < right:
-                # 不切出半句：句子由完整段落切分，再核對是否也在交集內。
-                result.append((speaker, block, page[left:right]))
-        return result
-    return resolve
 
 
 def replay(archive, destination, *, prepared=None):
